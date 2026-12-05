@@ -77,7 +77,16 @@ class DonghuaNationProvider : MainAPI() {
             ?: return null
         val poster = doc.selectFirst("meta[property=og:image]")?.attr("content")
             ?.takeIf { it.isNotBlank() }
-            ?: doc.selectFirst("img")?.let { it.absUrl("src").ifBlank { it.absUrl("data-src") } }
+            ?: doc.selectFirst("img")?.let { image ->
+                val raw = image.attr("src").ifBlank { image.attr("data-src") }
+                when {
+                    raw.isBlank() -> null
+                    raw.startsWith("http") -> raw
+                    raw.startsWith("//") -> "https:$raw"
+                    raw.startsWith("/") -> mainUrl + raw
+                    else -> "$mainUrl/$raw"
+                }
+            }
         val plot = doc.selectFirst("meta[name=description]")?.attr("content")
             ?: doc.selectFirst(".description, .film-description, .content")?.text()
         val episodeLinks = linkedMapOf<String, Element>()
@@ -97,7 +106,7 @@ class DonghuaNationProvider : MainAPI() {
         return newAnimeLoadResponse(title, pageUrl, TvType.Anime) {
             posterUrl = poster
             this.plot = plot
-            addEpisodes(DubStatus.Sub, episodes)
+            addEpisodes(DubStatus.Subbed, episodes)
         }
     }
 
