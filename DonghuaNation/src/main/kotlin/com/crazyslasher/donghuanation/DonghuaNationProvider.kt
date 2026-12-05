@@ -74,14 +74,8 @@ class DonghuaNationProvider : MainAPI() {
 
     private fun pageUrl(data: String, page: Int): String {
         if (page <= 1) return data
-        val pageKey = when {
-            data.contains("ru_tab=new-release") -> "nr_pg"
-            data.contains("ru_tab=popular") -> "pop_pg"
-            data.contains("ru_tab=completed") -> "co_pg"
-            else -> "page"
-        }
         val separator = if (data.contains("?")) "&" else "?"
-        return "$data$separator$pageKey=$page"
+        return "$data${separator}page=$page"
     }
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse? {
