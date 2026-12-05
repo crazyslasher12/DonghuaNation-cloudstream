@@ -75,18 +75,15 @@ class DonghuaNationProvider : MainAPI() {
         val title = doc.selectFirst("h1")?.text()?.trim()
             ?: doc.selectFirst("meta[property=og:title]")?.attr("content")?.trim()
             ?: return null
-        val poster = doc.selectFirst("meta[property=og:image]")?.attr("content")
-            ?.takeIf { it.isNotBlank() }
-            ?: doc.selectFirst("img")?.let { image ->
-                val raw = image.attr("src").ifBlank { image.attr("data-src") }
-                when {
-                    raw.isBlank() -> null
-                    raw.startsWith("http") -> raw
-                    raw.startsWith("//") -> "https:$raw"
-                    raw.startsWith("/") -> mainUrl + raw
-                    else -> "$mainUrl/$raw"
-                }
-            }
+        val ogImage = doc.select("meta[property=og:image]").attr("content")
+        val rawPoster = doc.select("img").attr("src").ifBlank { doc.select("img").attr("data-src") }
+        val poster = ogImage.takeIf { it.isNotBlank() } ?: when {
+            rawPoster.isBlank() -> null
+            rawPoster.startsWith("http") -> rawPoster
+            rawPoster.startsWith("//") -> "https:$rawPoster"
+            rawPoster.startsWith("/") -> mainUrl + rawPoster
+            else -> "$mainUrl/$rawPoster"
+        }
         val plot = doc.selectFirst("meta[name=description]")?.attr("content")
             ?: doc.selectFirst(".description, .film-description, .content")?.text()
         val episodeLinks = linkedMapOf<String, Element>()
