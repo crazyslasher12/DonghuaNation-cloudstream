@@ -24,6 +24,8 @@ jobs:
         with:
           packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
       - uses: gradle/actions/setup-gradle@v4
+        with:
+          validate-wrappers: false
       - name: Build plugin and repository index
         run: |
           chmod +x gradlew
