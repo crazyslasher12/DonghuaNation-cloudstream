@@ -139,7 +139,7 @@ class DonghuaNationProvider : MainAPI() {
                 anchor.selectFirst("[title]")?.attr("title")?.trim().orEmpty()
             }
             val number = Regex(
-                """(?i)(?:episode|ep)\\s*[-:# ]*([0-9]+(?:\\.[0-9]+)?)"""
+                """(?i)(?:episode|ep)\s*[-:# ]*([0-9]+(?:\.[0-9]+)?)"""
             ).find(rawName.ifBlank { entry.key })?.groupValues?.getOrNull(1)?.toDoubleOrNull()
             val episodeNumber = number?.toInt() ?: (index + 1)
             val episodeName = when {
