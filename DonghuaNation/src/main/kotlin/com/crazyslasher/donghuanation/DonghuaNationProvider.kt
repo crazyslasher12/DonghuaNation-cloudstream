@@ -60,7 +60,7 @@ class DonghuaNationProvider : MainAPI() {
         val results = linkedMapOf<String, SearchResponse>()
         for (a in doc.select("a[href]")) {
             val href = a.attr("abs:href")
-            if (!href.contains("/anime/")) continue
+            if (!href.contains("/anime/") && !href.contains("/watch/")) continue
             val title = cleanTitle(a.cardTitle().ifBlank { a.text().trim() })
             if (title.isBlank() || title.length > 140) continue
             val poster = a.imageUrl() ?: a.parent()?.imageUrl() ?: a.parent()?.parent()?.imageUrl()
