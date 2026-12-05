@@ -8,7 +8,7 @@ import java.net.URLEncoder
 import java.util.Locale
 
 class DonghuaNationProvider : MainAPI() {
-    override var mainUrl = "https://www.donghuanation.com"
+    override var mainUrl = "https://donghuanation.com"
     override var name = "DonghuaNation"
     override var lang = "en"
     override val hasMainPage = true
@@ -19,9 +19,9 @@ class DonghuaNationProvider : MainAPI() {
     // instead of being a locally guessed category.
     override val mainPage = listOf(
         MainPageData("Recently Updated", "$mainUrl/", false),
-        MainPageData("New Releases", "$mainUrl/?ru_tab=new-release", false),
-        MainPageData("Popular Donghua", "$mainUrl/?ru_tab=popular", false),
-        MainPageData("Completed Donghua", "$mainUrl/?ru_tab=completed", false)
+        MainPageData("New Donghua", "$mainUrl/search?status=Ongoing", false),
+        MainPageData("Movies", "$mainUrl/search?type=Movie", false),
+        MainPageData("Completed Donghua", "$mainUrl/search?status=Completed", false)
     )
 
     private fun absoluteUrl(raw: String): String? {
