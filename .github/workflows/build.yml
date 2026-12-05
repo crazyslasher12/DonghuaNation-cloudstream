@@ -28,8 +28,7 @@ jobs:
           validate-wrappers: false
       - name: Build plugin and repository index
         run: |
-          chmod +x gradlew
-          ./gradlew make makePluginsJson
+          gradle make makePluginsJson
       - name: Collect build output
         run: |
           mkdir -p /tmp/cs-build
