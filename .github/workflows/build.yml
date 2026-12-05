@@ -1,0 +1,47 @@
+name: Build CloudStream plugin
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "README.md"
+      - "builds/**"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+      - name: Build plugin and repository index
+        run: gradle make makePluginsJson
+      - name: Collect build output
+        run: |
+          mkdir -p /tmp/cs-build
+          find . -path "*/build/*.cs3" -exec cp {} /tmp/cs-build/ \;
+          cp build/plugins.json /tmp/cs-build/plugins.json
+          cp repo.json /tmp/cs-build/repo.json
+          test -s /tmp/cs-build/plugins.json
+          ls -la /tmp/cs-build
+      - name: Publish builds branch
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch --orphan builds
+          git rm -rf . || true
+          mkdir -p .
+          cp /tmp/cs-build/* .
+          git add .
+          git commit -m "Build CloudStream plugin"
+          git push origin builds --force
