@@ -265,7 +265,7 @@ class DonghuaNationProvider : MainAPI() {
                     if (nestedValue.isNotBlank()) addCandidate(nestedValue)
                 }
             }
-            Regex("""https?://[^\\s"'<>\\]+""").findAll(decoded)
+            Regex("""https?://[^\s"'<>\\]+""").findAll(decoded)
                 .forEach { addCandidate(it.value) }
         }
 
@@ -273,7 +273,7 @@ class DonghuaNationProvider : MainAPI() {
         // Only inspect long Base64-looking literals to avoid decoding ordinary text.
         doc.select("script:not([src])").forEach { script ->
             val scriptText = script.data().ifBlank { script.html() }
-            Regex("""["']([A-Za-z0-9_+/=-]{48,})["']""").findAll(scriptText).forEach { match ->
+            Regex("""["']([A-Za-z0-9_+/=-]{48,})["']""").findAll(scriptText).forEach literalLoop@ { match ->
                 val encoded = match.groupValues[1]
                 val decoded = runCatching { base64Decode(encoded) }.getOrNull()
                     ?.takeIf { it.contains("iframe", true) || it.contains("http", true) || it.contains("video", true) }
