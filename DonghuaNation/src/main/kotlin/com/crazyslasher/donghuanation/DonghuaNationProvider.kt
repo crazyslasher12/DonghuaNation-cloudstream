@@ -319,7 +319,28 @@ class DonghuaNationProvider : MainAPI() {
                     continue
                 }
 
-                var embedUrl = config.optString("embed_url")
+                // Player configs have used several field names across site revisions.
+                // Prefer the canonical embed_url, then accept common iframe/source aliases.
+                var embedUrl = listOf("embed_url", "iframe_url", "player_url", "url", "src", "embed", "link")
+                    .firstNotNullOfOrNull { key ->
+                        config.optString(key).trim().takeIf { it.startsWith("http", true) || it.startsWith("/") }
+                    }.orEmpty()
+                if (embedUrl.isBlank()) {
+                    // Some revisions wrap the actual URL one level inside a nested object.
+                    val nestedKeys = config.keys()
+                    while (nestedKeys.hasNext() && embedUrl.isBlank()) {
+                        val value = config.opt(nestedKeys.next())
+                        if (value is org.json.JSONObject) {
+                            for (key in listOf("url", "src", "embed_url", "iframe_url", "player_url")) {
+                                val candidate = value.optString(key).trim()
+                                if (candidate.startsWith("http", true) || candidate.startsWith("/")) {
+                                    embedUrl = candidate
+                                    break
+                                }
+                            }
+                        }
+                    }
+                }
                 if (embedUrl.isBlank()) continue
                 if (embedUrl.contains("/stream/embed/")) {
                     val encoded = embedUrl.substringAfterLast('/').substringBefore('?')
