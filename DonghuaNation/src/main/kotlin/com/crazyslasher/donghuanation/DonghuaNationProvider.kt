@@ -5,7 +5,6 @@ import com.lagradost.cloudstream3.utils.*
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
 import java.net.URLEncoder
-import java.net.URL
 import java.util.Locale
 
 class DonghuaNationProvider : MainAPI() {
@@ -27,15 +26,42 @@ class DonghuaNationProvider : MainAPI() {
 
     private fun absoluteUrl(raw: String, baseUrl: String = mainUrl): String? {
         val value = raw.trim()
-        if (value.isBlank() || value.startsWith("data:")) return null
-        return try {
-            val resolved = URL(URL(baseUrl), value).toString()
-            resolved.takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }
-        } catch (_: Exception) {
-            null
-        }
-    }
+        if (value.isBlank() || value.startsWith("data:", true) || value.startsWith("javascript:", true)) return null
 
+        if (value.startsWith("http://", true) || value.startsWith("https://", true)) return value
+        val base = baseUrl.substringBefore('#').substringBefore('?')
+        val origin = Regex("""^(https?://[^/]+)""", RegexOption.IGNORE_CASE).find(base)?.value
+            ?: return null
+        if (value.startsWith("//")) {
+            val scheme = origin.substringBefore("://")
+            return "$scheme:$value"
+        }
+
+        val rawPath = value.substringBefore('#').substringBefore('?')
+        val query = value.substringAfter('?', "").substringBefore('#')
+        val fragment = value.substringAfter('#', "")
+        val basePath = base.removePrefix(origin)
+        val combinedPath = when {
+            rawPath.isEmpty() -> basePath
+            rawPath.startsWith("/") -> rawPath
+            else -> basePath.substringBeforeLast('/', "").let { directory ->
+                if (directory.isEmpty()) "/$rawPath" else "$directory/$rawPath"
+            }
+        }
+
+        val segments = mutableListOf<String>()
+        combinedPath.split('/').forEach { segment ->
+            when (segment) {
+                "", "." -> Unit
+                ".." -> if (segments.isNotEmpty()) segments.removeAt(segments.lastIndex)
+                else -> segments.add(segment)
+            }
+        }
+        val normalizedPath = "/" + segments.joinToString("/")
+        return origin + normalizedPath +
+            (if (value.contains('?')) "?$query" else "") +
+            (if (value.contains('#')) "#$fragment" else "")
+    }
     private fun Element.imageUrl(): String? {
         val img = selectFirst("img") ?: return null
         val raw = listOf("data-src", "data-lazy-src", "data-original", "data-original-src", "src")
