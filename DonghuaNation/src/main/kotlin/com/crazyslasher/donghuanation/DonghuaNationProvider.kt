@@ -142,8 +142,13 @@ class DonghuaNationProvider : MainAPI() {
                 ?.takeIf { it.isNotBlank() }
                 ?: doc.selectFirst("meta[name=twitter:image]")?.attr("content").orEmpty()
         )
-        val fallbackPoster: String? = poster ?: doc.selectFirst("img")?.let { img ->
-            absoluteUrl(img.attr("data-src").ifBlank { img.attr("data-lazy-src").ifBlank { img.attr("src") } })
+        val firstImage: Element? = doc.selectFirst("img")
+        val fallbackPoster: String? = poster ?: if (firstImage != null) {
+            absoluteUrl(firstImage.attr("data-src").ifBlank {
+                firstImage.attr("data-lazy-src").ifBlank { firstImage.attr("src") }
+            })
+        } else {
+            null
         }
         val plot = doc.selectFirst("meta[name=description]")?.attr("content")
             ?.takeIf { it.isNotBlank() }
