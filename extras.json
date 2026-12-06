@@ -1,0 +1,34 @@
+[
+  {
+    "url": "https://raw.githubusercontent.com/phisher98/cloudstream-extensions-phisher/3b67c552158a9dc0f898069974a3a9838743bd64/Animexin.cs3",
+    "status": 1,
+    "version": 25,
+    "name": "Animexin",
+    "internalName": "Animexin",
+    "authors": ["Phisher98"],
+    "description": "Anime and Movies (English-language listing; source offers multiple subtitle languages)",
+    "fileSize": 159608,
+    "repositoryUrl": "https://github.com/phisher98/cloudstream-extensions-phisher",
+    "language": "en",
+    "tvTypes": ["AnimeMovie", "Anime", "Cartoon"],
+    "iconUrl": "https://a.favicon.im/animexin.dev?larger=true",
+    "apiVersion": 1,
+    "fileHash": "sha256-a907ef759d1fc9d2a3e2f3a6b89cbb5b082cc480cb713f992cb0325e987c1007"
+  },
+  {
+    "url": "https://raw.githubusercontent.com/phisher98/cloudstream-extensions-phisher/3b67c552158a9dc0f898069974a3a9838743bd64/Anizone.cs3",
+    "status": 1,
+    "version": 16,
+    "name": "Anizone",
+    "internalName": "Anizone",
+    "authors": ["ycngmn"],
+    "description": "Anizone.to streams latest anime content in multiple language.",
+    "fileSize": 150544,
+    "repositoryUrl": "https://github.com/phisher98/cloudstream-extensions-phisher",
+    "language": "en",
+    "tvTypes": ["Anime"],
+    "iconUrl": "https://raw.githubusercontent.com/phisher98/Utils/refs/heads/main/Icons/anizone.png",
+    "apiVersion": 1,
+    "fileHash": "sha256-41cee692353ec7f51fac97b8b94defc34938f1d886fd83b3b56b47c290bca5db"
+  }
+]
