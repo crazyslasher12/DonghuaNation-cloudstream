@@ -170,35 +170,83 @@ class DonghuaNationProvider : MainAPI() {
         callback: (ExtractorLink) -> Unit
     ): Boolean {
         val watchUrl = absoluteUrl(data) ?: return false
-        val doc = Jsoup.parse(app.get(watchUrl, referer = mainUrl).text, watchUrl)
+        val html = app.get(watchUrl, referer = mainUrl).text
+        val doc = Jsoup.parse(html, watchUrl)
         val sources = linkedSetOf<String>()
-        for (el in doc.select("iframe[src], iframe[data-src], video[src], video source[src], source[src]")) {
-            val raw = el.attr("abs:src").ifBlank { el.attr("data-src") }
-            absoluteUrl(raw)?.let { sources.add(it) }
-        }
-        doc.select("a[href]").forEach { a ->
-            val href = a.attr("abs:href")
-            if (href.contains(".m3u8") || href.contains(".mp4") || href.contains(".mpd")) {
-                sources.add(href)
+
+        fun addCandidate(rawValue: String?) {
+            if (rawValue.isNullOrBlank()) return
+            var value = rawValue.trim().trim('"', '\'')
+                .replace("\\/", "/")
+                .replace("&amp;", "&")
+                .replace("\\u0026", "&")
+                .replace("\\u003d", "=")
+                .replace("\\u002f", "/")
+            if (value.startsWith("//")) value = "https:$value"
+            if (value.startsWith("http://") || value.startsWith("https://")) {
+                value = value.trimEnd('.', ',', ';', ')', ']', '}')
+                if (!value.contains("javascript:", true) && !value.startsWith("data:")) sources.add(value)
             }
         }
+
+        // Standard and lazy-loaded player elements, including alternate data attributes.
+        doc.select("iframe, video, source, a[href], [data-src], [data-url], [data-link], [data-embed], [data-iframe], [data-href]").forEach { el ->
+            listOf("src", "data-src", "data-lazy-src", "data-url", "data-link", "data-embed", "data-iframe", "data-href", "href", "content").forEach { key ->
+                val value = el.attr(key)
+                if (value.isNotBlank()) addCandidate(value)
+            }
+            val onclick = el.attr("onclick")
+            if (onclick.isNotBlank()) Regex("""https?://[^\s"'<>]+""").findAll(onclick).forEach { addCandidate(it.value) }
+        }
+
+        // Dailymotion's current embed format carries the video ID on the script tag.
+        doc.select("script[data-video]").forEach { script ->
+            val videoId = script.attr("data-video").trim()
+            if (videoId.matches(Regex("""[A-Za-z0-9]+"""))) addCandidate("https://www.dailymotion.com/video/$videoId")
+        }
+
+        // Player configuration is often embedded in inline JSON/JavaScript or srcdoc.
+        doc.select("script:not([src]), iframe[srcdoc]").forEach { el ->
+            val text = if (el.tagName() == "iframe") el.attr("srcdoc") else el.data().ifBlank { el.html() }
+            val normalized = text.replace("\\/", "/").replace("\\u002F", "/", true)
+                .replace("\\u003A", ":", true).replace("&amp;", "&")
+            Regex("""https?://[^\s"'<>\\]+""").findAll(normalized).forEach { addCandidate(it.value) }
+            if (el.tagName() == "iframe" && text.isNotBlank()) {
+                val nested = Jsoup.parse(text, watchUrl)
+                nested.select("[src], [data-src], [data-url], a[href]").forEach { nestedEl ->
+                    listOf("src", "data-src", "data-url", "href").forEach { key -> addCandidate(nestedEl.attr(key)) }
+                }
+            }
+        }
+
+        // Decode URL-encoded embed addresses once, without altering normal URLs.
+        sources.toList().forEach { candidate ->
+            if (candidate.contains("%3A%2F%2F", true)) {
+                try { addCandidate(java.net.URLDecoder.decode(candidate, "UTF-8")) } catch (_: Exception) { }
+            }
+        }
+
         var found = false
         for (source in sources) {
             try {
-                if (source.contains(".m3u8") || source.contains(".mp4") || source.contains(".mpd")) {
-                    callback(
-                        newExtractorLink(
-                            source = name,
-                            name = "DonghuaNation",
-                            url = source,
-                            type = if (source.contains(".m3u8")) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
-                        ) { referer = watchUrl }
-                    )
+                val lower = source.lowercase(Locale.ROOT)
+                val directType = when {
+                    Regex("""\.m3u8(?:$|[?#])""").containsMatchIn(lower) -> ExtractorLinkType.M3U8
+                    Regex("""\.(?:mp4|mkv|webm)(?:$|[?#])""").containsMatchIn(lower) -> ExtractorLinkType.VIDEO
+                    Regex("""\.mpd(?:$|[?#])""").containsMatchIn(lower) -> ExtractorLinkType.DASH
+                    else -> null
+                }
+                if (directType != null) {
+                    callback(newExtractorLink(source = name, name = "DonghuaNation", url = source, type = directType) {
+                        referer = watchUrl
+                    })
                     found = true
                 } else if (loadExtractor(source, subtitleCallback, callback)) {
                     found = true
                 }
-            } catch (_: Exception) { }
+            } catch (_: Exception) {
+                // Continue to other servers if one host is unavailable or unsupported.
+            }
         }
         return found
     }
