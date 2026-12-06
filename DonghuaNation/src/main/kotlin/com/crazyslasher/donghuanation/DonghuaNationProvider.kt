@@ -234,7 +234,7 @@ class DonghuaNationProvider : MainAPI() {
                     val variantRaw = lines.getOrNull(i + 1)?.trim().orEmpty()
                     if (variantRaw.isBlank() || variantRaw.startsWith("#")) continue
                     val variant = absoluteUrl(variantRaw, master) ?: continue
-                    val quality = resolution?.let { "\${it}p" } ?: "Variant"
+                    val quality = resolution?.let { it + "p" } ?: "Variant"
                     emitHls(variant, "$label · $quality", streamReferer, headers)
                 }
             } catch (_: Exception) {
@@ -298,7 +298,7 @@ class DonghuaNationProvider : MainAPI() {
                         for (i in 0 until entries.length()) {
                             val direct = entries.optJSONObject(i)?.optString("url").orEmpty()
                             if (direct.isNotBlank()) emitHls(
-                                direct, "$serverName · \${qualityKey}p", streamHeaders["Referer"]!!, streamHeaders
+                                direct, "$serverName · " + qualityKey + "p", streamHeaders["Referer"]!!, streamHeaders
                             )
                         }
                     }
