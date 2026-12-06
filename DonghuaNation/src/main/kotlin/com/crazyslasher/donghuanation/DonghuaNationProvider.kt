@@ -15,13 +15,13 @@ class DonghuaNationProvider : MainAPI() {
     override val hasQuickSearch = true
     override val supportedTypes = setOf(TvType.Anime, TvType.OVA, TvType.Movie)
 
-    // These tabs are provided by DonghuaNation itself, so each row stays live
-    // instead of being a locally guessed category.
+    // Mirror the site's own homepage tabs instead of mixing all titles together.
     override val mainPage = listOf(
-        MainPageData("Recently Updated", "$mainUrl/", false),
-        MainPageData("New Donghua", "$mainUrl/search?status=Ongoing", false),
-        MainPageData("Movies", "$mainUrl/search?type=Movie", false),
-        MainPageData("Completed Donghua", "$mainUrl/search?status=Completed", false)
+        MainPageData("New Releases", "$mainUrl/#new-release", false),
+        MainPageData("Popular Now", "$mainUrl/#popular", false),
+        MainPageData("Airing Schedule", "$mainUrl/#schedule", false),
+        MainPageData("Coming Soon", "$mainUrl/#future", false),
+        MainPageData("Browse All", "$mainUrl/#all", false)
     )
 
     private fun absoluteUrl(raw: String, baseUrl: String = mainUrl): String? {
@@ -81,17 +81,24 @@ class DonghuaNationProvider : MainAPI() {
             .replace(Regex("(?i)\\s*[-|]\\s*watch.*$"), "")
             .trim()
 
-    private fun parseCards(html: String, pageUrl: String): List<SearchResponse> {
-        // Jsoup honours the document's declared charset and decodes HTML entities.
-        // Keep the source text as UTF-8; do not transliterate valid Chinese names.
+    private fun parseCards(html: String, pageUrl: String, panel: String? = null): List<SearchResponse> {
+        // Parse the site's named homepage panels and each anime card only once.
         val doc = Jsoup.parse(html, pageUrl)
+        val selector = panel?.let { ".home-tab-panel[data-tab='$it'] .anime-card" } ?: ".anime-card"
         val results = linkedMapOf<String, SearchResponse>()
-        for (a in doc.select("a[href]")) {
-            val href = a.attr("abs:href")
-            if (!href.contains("/anime/") && !href.contains("/watch/")) continue
-            val title = cleanTitle(a.cardTitle().ifBlank { a.text().trim() })
+        for (card in doc.select(selector)) {
+            val a = card.selectFirst("a[href*='/anime/']") ?: card.selectFirst("a[href*='/watch/']") ?: continue
+            val rawHref = a.absUrl("href").ifBlank { absoluteUrl(a.attr("href"), pageUrl) ?: continue }
+            val href = if (rawHref.contains("/anime/")) rawHref.substringBefore("?") else {
+                val slug = Regex("""/watch/([a-z0-9-]+?)-episode-\d+""", RegexOption.IGNORE_CASE)
+                    .find(rawHref)?.groupValues?.getOrNull(1)
+                if (slug.isNullOrBlank()) continue else "$mainUrl/anime/$slug"
+            }
+            val imageTitle = card.selectFirst("img[alt]")?.attr("alt")?.trim().orEmpty()
+            val headingTitle = card.selectFirst("h2, h3, h4, .title, .film-name, .name")?.text()?.trim().orEmpty()
+            val title = cleanTitle(imageTitle.ifBlank { headingTitle.ifBlank { a.cardTitle().ifBlank { a.text().trim() } } })
             if (title.isBlank() || title.length > 140) continue
-            val poster = a.imageUrl() ?: a.parent()?.imageUrl() ?: a.parent()?.parent()?.imageUrl()
+            val poster = card.imageUrl() ?: a.imageUrl()
             results[href] = newAnimeSearchResponse(title, href) {
                 posterUrl = poster
                 addDubStatus(dubExist = false, subExist = true)
@@ -107,9 +114,10 @@ class DonghuaNationProvider : MainAPI() {
     }
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse? {
-        val target = pageUrl(request.data, page)
+        val panel = request.data.substringAfter('#', "").takeIf { it.isNotBlank() }
+        val target = pageUrl(request.data.substringBefore('#'), page)
         val html = app.get(target, referer = mainUrl).text
-        val results = parseCards(html, target)
+        val results = parseCards(html, target, panel)
         return newHomePageResponse(request.name, results, hasNext = results.isNotEmpty() && page < 10)
     }
 
@@ -302,20 +310,11 @@ class DonghuaNationProvider : MainAPI() {
                             }
                         }
                     }
+                    // Keep Dailymotion's signed HLS master as one adaptive link.
+                    // Child quality playlists may be video-only; the master preserves
+                    // its AUDIO renditions so ExoPlayer can pair audio and video.
                     if (autoUrl.isNotBlank()) {
-                        emitPlaylist(autoUrl, serverName, streamHeaders["Referer"]!!, streamHeaders)
-                    }
-                    val qualityKeys = qualities.keys()
-                    while (qualityKeys.hasNext()) {
-                        val qualityKey = qualityKeys.next()
-                        if (qualityKey == "auto" || !qualityKey.matches(Regex("""\d+"""))) continue
-                        val entries = qualities.optJSONArray(qualityKey) ?: continue
-                        for (i in 0 until entries.length()) {
-                            val direct = entries.optJSONObject(i)?.optString("url").orEmpty()
-                            if (direct.isNotBlank()) emitHls(
-                                direct, "$serverName · " + qualityKey + "p", streamHeaders["Referer"]!!, streamHeaders
-                            )
-                        }
+                        emitHls(autoUrl, "$serverName · Auto", streamHeaders["Referer"]!!, streamHeaders)
                     }
                     continue
                 }
