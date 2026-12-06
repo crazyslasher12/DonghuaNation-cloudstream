@@ -168,7 +168,7 @@ class AnimeGGPort : HtmlAnimePort() {
             .distinctBy { it.attr("abs:href") }
     override fun episodeLabel(el: Element, index: Int): String {
         val combined = "${el.parent()?.text().orEmpty()} ${el.text()}"
-        val number = Regex("""(?i)(?:episode|ep)\\s*[-:# ]*([0-9]+)|(?:^|\\s)([0-9]+)$""")
+        val number = Regex("""(?i)(?:episode|ep)\s*[-:# ]*([0-9]+)|(?:^|\s)([0-9]+)$""")
             .find(combined)?.let { it.groupValues[1].ifBlank { it.groupValues[2] } }?.toIntOrNull()
         return "Episode ${number ?: extNumber(combined, index + 1)}"
     }
@@ -200,7 +200,7 @@ class AnimeGGPort : HtmlAnimePort() {
                 }
                 val end = html.indexOf("];", start).let { if (it < 0) html.length else it }
                 val block = html.substring(start, end)
-                val regex = Regex("""\\{\\s*file:\\s*["']([^"']+)["'](?:,\\s*label:\\s*["']([^"']*)["'])?""")
+                val regex = Regex("""\{\s*file:\s*["']([^"']+)["'](?:,\s*label:\s*["']([^"']*)["'])?""")
                 for (m in regex.findAll(block)) {
                     val raw = m.groupValues[1].replace("\\\\/", "/")
                     val url = extAbsolute(embed, raw)
