@@ -5,6 +5,7 @@ import com.lagradost.cloudstream3.plugins.CloudstreamPlugin
 import com.lagradost.cloudstream3.plugins.Plugin
 
 @CloudstreamPlugin
+// Registered sources are packaged together in the published DonghuaNation.cs3 plugin.
 class DonghuaNationPlugin : Plugin() {
     override fun load(context: Context) {
         registerMainAPI(DonghuaNationProvider())
