@@ -109,7 +109,7 @@ class DonghuaNationProvider : MainAPI() {
                 a.cardTitle(),
                 a.text()
             )
-            val slug = Regex("""/(?:anime/([a-z0-9-]+)|watch/([a-z0-9-]+?)-episode-\\d+)""", RegexOption.IGNORE_CASE)
+            val slug = Regex("""/(?:anime/([a-z0-9-]+)|watch/([a-z0-9-]+?)-episode-\d+)""", RegexOption.IGNORE_CASE)
                 .find(rawHref)?.let { it.groupValues[1].ifBlank { it.groupValues[2] } }.orEmpty()
             val slugTitle = slug.replace('-', ' ')
                 .split(Regex("\\s+"))
