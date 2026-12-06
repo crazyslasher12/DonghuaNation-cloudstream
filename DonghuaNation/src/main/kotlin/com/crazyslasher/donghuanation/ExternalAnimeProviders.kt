@@ -327,7 +327,7 @@ class LuciferDonghuaPort : AnimeStreamThemePort() {
         extText(doc, "h1.entry-title").ifBlank { extText(doc, "h1") }
 }
 
-/** AnimeParadise's public JSON API adapter. */
+/** AnimeParadise's current public JSON API adapter. */
 class AnimeParadisePort : MainAPI() {
     override var mainUrl = "https://www.animeparadise.moe"
     override var name = "AnimeParadise"
@@ -335,71 +335,137 @@ class AnimeParadisePort : MainAPI() {
     override val hasMainPage = true
     override val supportedTypes = setOf(TvType.Anime, TvType.OVA, TvType.Movie)
     private val apiUrl = "https://api.animeparadise.moe"
-    private suspend fun getJson(url: String) = JSONObject(app.get(url, referer = mainUrl).text)
-    private suspend fun list(params: String): List<SearchResponse> {
-        val body = getJson("$apiUrl/search?$params")
-        val arr = body.optJSONArray("data") ?: JSONArray()
-        return (0 until arr.length()).mapNotNull { i ->
-            val item = arr.optJSONObject(i) ?: return@mapNotNull null
-            val slug = item.optString("link")
-            val title = item.optString("title")
-            if (slug.isBlank() || title.isBlank()) return@mapNotNull null
-            val image = item.optJSONObject("posterImage")
-            val poster = image?.optString("large")?.takeIf { it.isNotBlank() }
-                ?: image?.optString("medium")?.takeIf { it.isNotBlank() }
-            newAnimeSearchResponse(title, slug) {
-                posterUrl = poster
-                addDubStatus(dubExist = false, subExist = true)
-            }
+    private val streamUrl = "https://stream.animeparadise.moe"
+    private val apiHeaders = mapOf(
+        "Accept" to "application/json, text/plain, */*",
+        "Origin" to mainUrl,
+        "Referer" to "$mainUrl/"
+    )
+    private val streamHeaders = mapOf("Origin" to mainUrl, "Referer" to "$mainUrl/")
+
+    private suspend fun getJson(url: String) =
+        JSONObject(app.get(url, headers = apiHeaders, referer = "$mainUrl/").text)
+
+    private fun toSearch(item: JSONObject): SearchResponse? {
+        val slug = item.optString("link")
+        val title = item.optString("title")
+        if (slug.isBlank() || title.isBlank()) return null
+        val image = item.optJSONObject("posterImage")
+        val poster = image?.optString("large")?.takeIf { it.isNotBlank() }
+            ?: image?.optString("medium")?.takeIf { it.isNotBlank() }
+            ?: image?.optString("small")?.takeIf { it.isNotBlank() }
+        return newAnimeSearchResponse(title, slug) {
+            posterUrl = poster
+            addDubStatus(dubExist = false, subExist = true)
         }
     }
-    override val mainPage = listOf(
-        MainPageData("Popular", "/popular", false),
-        MainPageData("Recently Updated", "/latest", false)
-    )
-    override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse? {
-        val sort = if (request.name == "Popular") "POPULARITY" else "POST_DATE"
-        val results = list("sort=$sort&page=$page&limit=20")
-        return newHomePageResponse(request.name, results, hasNext = results.size >= 20)
+
+    private suspend fun searchList(query: String, page: Int): Pair<List<SearchResponse>, Boolean> {
+        val params = buildString {
+            append("sort=POPULARITY&page=$page&v=1")
+            if (query.isNotBlank()) append("&q=\${URLEncoder.encode(query, "UTF-8")}")
+        }
+        val body = getJson("$apiUrl/search?$params")
+        val arr = body.optJSONArray("data") ?: JSONArray()
+        val pagination = body.optJSONObject("pagination")
+        val results = (0 until arr.length()).mapNotNull { toSearch(arr.optJSONObject(it) ?: JSONObject()) }
+        return results to (pagination?.optBoolean("hasNext") ?: (results.size >= 20))
     }
+
+    private suspend fun latestList(page: Int): Pair<List<SearchResponse>, Boolean> {
+        val body = getJson("$apiUrl/ep/recently-added?limit=25&page=$page&v=1")
+        val arr = body.optJSONArray("data") ?: JSONArray()
+        val seen = linkedSetOf<String>()
+        val results = (0 until arr.length()).mapNotNull { i ->
+            val origin = arr.optJSONObject(i)?.optJSONObject("origin") ?: return@mapNotNull null
+            val slug = origin.optString("link")
+            if (slug.isBlank() || !seen.add(slug)) null else toSearch(origin)
+        }
+        val hasNext = body.optJSONObject("pagination")?.optBoolean("hasNext") ?: (results.size >= 25)
+        return results to hasNext
+    }
+
+    override val mainPage = listOf(
+        MainPageData("Popular", "popular", false),
+        MainPageData("Recently Updated", "latest", false)
+    )
+
+    override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse? {
+        val (results, hasNext) = if (request.name == "Recently Updated") latestList(page) else searchList("", page)
+        return newHomePageResponse(request.name, results, hasNext = hasNext)
+    }
+
     override suspend fun search(query: String): List<SearchResponse>? =
-        list("q=${URLEncoder.encode(query, "UTF-8")}&page=1&limit=20")
-    private suspend fun anime(slug: String) = getJson("$apiUrl/anime/${URLEncoder.encode(slug, "UTF-8")}").optJSONObject("data")
-        ?: JSONObject()
+        searchList(query.trim(), 1).first
+
+    private suspend fun anime(slug: String) =
+        getJson("$apiUrl/anime/\${URLEncoder.encode(slug, "UTF-8")}").optJSONObject("data") ?: JSONObject()
+
     override suspend fun load(url: String): LoadResponse? {
         val details = anime(url)
         val title = details.optString("title")
         if (title.isBlank()) return null
         val id = details.optString("_id")
-        val episodeBody = getJson("$apiUrl/anime/${URLEncoder.encode(id, "UTF-8")}/episode")
+        if (id.isBlank()) return null
+        val episodeBody = getJson("$apiUrl/anime/\${URLEncoder.encode(id, "UTF-8")}/episode")
         val arr = episodeBody.optJSONArray("data") ?: JSONArray()
         val episodes = (0 until arr.length()).mapNotNull { i ->
             val ep = arr.optJSONObject(i) ?: return@mapNotNull null
             val uid = ep.optString("uid")
+            val origin = ep.optString("origin").ifBlank { id }
             if (uid.isBlank()) return@mapNotNull null
             val num = ep.optString("number").toDoubleOrNull()
-            newEpisode("$id/$uid") {
-                name = ep.optString("title").ifBlank { "Episode ${num ?: i + 1}" }
+            newEpisode("$uid/$origin") {
+                name = (num?.let { "Episode $it" } ?: "Episode \${i + 1}") +
+                    ep.optString("title").takeIf { it.isNotBlank() }?.let { " - $it" }.orEmpty()
                 episode = num?.toInt() ?: i + 1
                 season = 1
             }
         }.reversed()
         val image = details.optJSONObject("posterImage")
-        val poster = image?.optString("large")?.takeIf { it.isNotBlank() } ?: image?.optString("medium")
+        val poster = image?.optString("large")?.takeIf { it.isNotBlank() }
+            ?: image?.optString("medium")?.takeIf { it.isNotBlank() }
         return newAnimeLoadResponse(title, "$mainUrl/anime/$url", TvType.Anime) {
             posterUrl = poster
             this.plot = details.optString("synopsys").takeIf { it.isNotBlank() }
             addEpisodes(DubStatus.Subbed, episodes)
         }
     }
-    override suspend fun loadLinks(data: String, isCasting: Boolean, subtitleCallback: (SubtitleFile) -> Unit, callback: (ExtractorLink) -> Unit): Boolean {
+
+    override suspend fun loadLinks(
+        data: String,
+        isCasting: Boolean,
+        subtitleCallback: (SubtitleFile) -> Unit,
+        callback: (ExtractorLink) -> Unit
+    ): Boolean {
         val parts = data.split("/", limit = 2)
         if (parts.size != 2) return false
-        val answer = getJson("$apiUrl/ep/${URLEncoder.encode(parts[1], "UTF-8")}?origin=${URLEncoder.encode(parts[0], "UTF-8")}")
-        val stream = answer.optJSONObject("data")?.optJSONObject("episode")?.optString("streamLink").orEmpty()
+        val uid = parts[0]
+        val origin = parts[1]
+        val answer = getJson(
+            "$apiUrl/ep/\${URLEncoder.encode(uid, "UTF-8")}?origin=\${URLEncoder.encode(origin, "UTF-8")}&v=1"
+        )
+        val episode = answer.optJSONObject("data")?.optJSONObject("episode") ?: return false
+        val stream = episode.optString("streamLink")
         if (stream.isBlank()) return false
-        val playlist = "https://stream.animeparadise.moe/m3u8?url=$stream"
-        callback(newExtractorLink(source = name, name = "AnimeParadise Auto", url = playlist, type = ExtractorLinkType.M3U8))
+
+        val subtitles = episode.optJSONArray("subData")
+        if (subtitles != null) {
+            for (i in 0 until subtitles.length()) {
+                val track = subtitles.optJSONObject(i) ?: continue
+                val raw = track.optString("src")
+                val label = track.optString("label").ifBlank { "Unknown" }
+                if (raw.isBlank()) continue
+                val subtitleUrl = if (raw.startsWith("http")) raw else "$apiUrl/stream/file/$raw"
+                subtitleCallback(SubtitleFile(label, subtitleUrl))
+            }
+        }
+
+        val playlist = "$streamUrl/m3u8?url=\${URLEncoder.encode(stream, "UTF-8")}"
+        callback(newExtractorLink(source = name, name = "AnimeParadise Auto", url = playlist, type = ExtractorLinkType.M3U8) {
+            referer = "$mainUrl/"
+            this.headers = streamHeaders
+        })
         return true
     }
 }
