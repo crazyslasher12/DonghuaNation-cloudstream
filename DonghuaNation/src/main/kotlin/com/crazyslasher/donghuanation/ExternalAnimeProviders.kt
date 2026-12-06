@@ -134,7 +134,7 @@ class AnimeGGPort : HtmlAnimePort() {
     override fun mainUrlFor(request: MainPageRequest, page: Int): String {
         val size = if (request.name.contains("Recently", true)) 10 else 25
         val offset = (page - 1).coerceAtLeast(0) * size
-        return if (request.name.contains("Popular", true)) "$mainUrl/popular-series?start=$offset" else "$mainUrl/releases?start=$offset"
+        return if (request.name.contains("Popular", true)) "$mainUrl/popular-series?limit=25&ongoing=&sortBy=hits&sortDirection=DESC&start=$offset" else "$mainUrl/releases?start=$offset"
     }
     override fun cards(doc: org.jsoup.nodes.Document): List<SearchResponse> {
         val out = linkedMapOf<String, SearchResponse>()
@@ -162,37 +162,61 @@ class AnimeGGPort : HtmlAnimePort() {
         doc.selectFirst(".media img.media-object")?.attr("abs:src")?.takeIf { it.isNotBlank() } ?: super.detailPoster(doc)
     override fun detailDescription(doc: org.jsoup.nodes.Document): String? =
         extText(doc, "p.ptext").takeIf { it.isNotBlank() } ?: super.detailDescription(doc)
-    override fun episodeElements(doc: org.jsoup.nodes.Document) = doc.select("ul.newmanga li a.anm_det_pop")
-    override fun episodeLabel(el: Element, index: Int): String =
-        extText(el.parent(), "i.anititle").ifBlank { "Episode ${extNumber(el.text(), index + 1)}" }
+    override fun episodeElements(doc: org.jsoup.nodes.Document) =
+        doc.select("a[href*='-episode-'], a[href*='/watch/'], ul.newmanga li a.anm_det_pop")
+            .filter { it.attr("abs:href").contains("-episode-") || it.attr("abs:href").contains("/watch/") }
+            .distinctBy { it.attr("abs:href") }
+    override fun episodeLabel(el: Element, index: Int): String {
+        val combined = "${el.parent()?.text().orEmpty()} ${el.text()}"
+        val number = Regex("""(?i)(?:episode|ep)\\s*[-:# ]*([0-9]+)|(?:^|\\s)([0-9]+)$""")
+            .find(combined)?.let { it.groupValues[1].ifBlank { it.groupValues[2] } }?.toIntOrNull()
+        return "Episode ${number ?: extNumber(combined, index + 1)}"
+    }
 
     override suspend fun loadLinks(data: String, isCasting: Boolean, subtitleCallback: (SubtitleFile) -> Unit, callback: (ExtractorLink) -> Unit): Boolean {
         val pageUrl = extAbsolute(mainUrl, data.substringBefore('#'))
         val doc = Jsoup.parse(app.get(pageUrl, referer = mainUrl).text, pageUrl)
         val wanted = data.substringAfter('#', "")
-        val players = doc.select("#videos a[data-id]").filter {
-            val version = it.attr("data-version").lowercase()
-            it.attr("data-id").matches(Regex("\\d+")) && (version == "subbed" || version == "dubbed") &&
-                (wanted.isBlank() || wanted == version)
+        val embeds = linkedMapOf<String, Element?>()
+        for (frame in doc.select("iframe[src]")) {
+            val src = frame.attr("abs:src").ifBlank { extAbsolute(pageUrl, frame.attr("src")) }
+            if (src.contains("/embed/")) embeds[src] = null
         }
+        for (player in doc.select("#videos a[data-id]")) {
+            val version = player.attr("data-version").lowercase()
+            if (version.isNotBlank() && wanted.isNotBlank() && wanted != version) continue
+            val id = player.attr("data-id")
+            if (id.matches(Regex("\\d+"))) embeds["$mainUrl/embed/$id"] = player
+        }
+
         var found = false
-        for (player in players) {
-            val embed = "$mainUrl/embed/${player.attr("data-id")}"
-            val html = app.get(embed, referer = pageUrl).text
-            val start = html.indexOf("videoSources")
-            if (start < 0) continue
-            val end = html.indexOf("];", start).let { if (it < 0) html.length else it }
-            val block = html.substring(start, end)
-            val regex = Regex("""\{\s*file:\s*["']([^"']+)["'](?:,\s*label:\s*["']([^"']*)["'])?""")
-            for (m in regex.findAll(block)) {
-                val raw = m.groupValues[1].replace("\\\\/", "/")
-                val url = extAbsolute(embed, raw)
-                val quality = Regex("(\\d{3,4})p", RegexOption.IGNORE_CASE).find(m.groupValues.getOrElse(2) { "" })?.groupValues?.get(1)
-                callback(newExtractorLink(source = name, name = "${player.attr("data-mirror").ifBlank { name }} ${if (wanted == "dubbed") "Dub" else "Sub"} ${quality?.plus("p") ?: ""}".trim(), url = url, type = ExtractorLinkType.VIDEO) {
-                    referer = embed
-                })
-                found = true
-            }
+        for ((embed, player) in embeds) {
+            try {
+                val html = app.get(embed, referer = pageUrl).text
+                val start = html.indexOf("videoSources")
+                if (start < 0) {
+                    if (extractEpisode(embed, subtitleCallback, callback)) found = true
+                    continue
+                }
+                val end = html.indexOf("];", start).let { if (it < 0) html.length else it }
+                val block = html.substring(start, end)
+                val regex = Regex("""\\{\\s*file:\\s*["']([^"']+)["'](?:,\\s*label:\\s*["']([^"']*)["'])?""")
+                for (m in regex.findAll(block)) {
+                    val raw = m.groupValues[1].replace("\\\\/", "/")
+                    val url = extAbsolute(embed, raw)
+                    val quality = Regex("(\\d{3,4})p", RegexOption.IGNORE_CASE)
+                        .find(m.groupValues.getOrElse(2) { "" })?.groupValues?.get(1)
+                    val mirror = player?.attr("data-mirror")?.takeIf { it.isNotBlank() } ?: name
+                    val language = if (wanted == "dubbed") "Dub" else "Sub"
+                    callback(newExtractorLink(
+                        source = name,
+                        name = "$mirror $language ${quality?.plus("p") ?: ""}".trim(),
+                        url = url,
+                        type = ExtractorLinkType.VIDEO
+                    ) { referer = embed })
+                    found = true
+                }
+            } catch (_: Exception) { }
         }
         return found
     }
