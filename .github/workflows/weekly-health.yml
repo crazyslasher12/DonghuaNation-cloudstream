@@ -58,7 +58,7 @@ jobs:
               except (HTTPError, URLError, TimeoutError) as error:
                   raise SystemExit(f"FAIL: {label} could not be reached: {error}")
 
-              anime_links = len(re.findall(r'href=["\\'][^"\\']*/anime/[^"\\']*["\\']', html, re.I))
+              anime_links = len(re.findall(r"""href=["'][^"']*/anime/[^"']*["']""", html, re.I))
               if status != 200 or len(html) < 1000 or anime_links == 0:
                   raise SystemExit(
                       f"FAIL: {label} responded with HTTP {status}, "
