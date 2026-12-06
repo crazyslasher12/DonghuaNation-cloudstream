@@ -5,7 +5,7 @@ import com.lagradost.cloudstream3.utils.*
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
 import java.net.URLEncoder
-import java.net.URI
+import java.net.URL
 import java.util.Locale
 
 class DonghuaNationProvider : MainAPI() {
@@ -29,7 +29,7 @@ class DonghuaNationProvider : MainAPI() {
         val value = raw.trim()
         if (value.isBlank() || value.startsWith("data:")) return null
         return try {
-            val resolved = URI(baseUrl).resolve(value).toString()
+            val resolved = URL(URL(baseUrl), value).toString()
             resolved.takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }
         } catch (_: Exception) {
             null
