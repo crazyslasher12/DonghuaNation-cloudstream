@@ -14,67 +14,99 @@ jobs:
   inspect-live-site:
     runs-on: ubuntu-latest
     steps:
-      - name: Inspect real homepage panels, search cards, and player APIs
+      - name: Trace player API chain and episode pagination
         run: |
           python3 - <<'PY'
           from urllib.request import Request, urlopen
           from urllib.error import HTTPError
           from html.parser import HTMLParser
-          import re
+          from urllib.parse import urljoin
+          import re, json, base64, html
 
           BASE = "https://donghuanation.com"
           UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131 Safari/537.36"
 
-          def get(path):
-              req = Request(BASE + path, headers={"User-Agent": UA, "Referer": BASE + "/"})
+          def fetch(url, referer=BASE + "/"):
+              req=Request(url,headers={"User-Agent":UA,"Referer":referer,"Accept":"*/*"})
               try:
-                  with urlopen(req, timeout=25) as r:
-                      return r.status, r.read().decode("utf-8", "replace")
+                  with urlopen(req,timeout=25) as r:
+                      return r.status,r.read().decode("utf-8","replace"),dict(r.headers)
               except HTTPError as e:
-                  return e.code, e.read().decode("utf-8", "replace")
+                  return e.code,e.read().decode("utf-8","replace"),dict(e.headers)
 
-          def excerpt(html, needle, before=500, after=3500):
-              i = html.lower().find(needle.lower())
-              return html[max(0, i-before):i+after] if i >= 0 else "NOT FOUND: " + needle
+          def site(path, referer=BASE + "/"):
+              return fetch(urljoin(BASE,path),referer)
 
-          class Cards(HTMLParser):
+          class LinkParser(HTMLParser):
               def __init__(self):
-                  super().__init__()
-                  self.cards=[]
-                  self.active=None
-              def handle_starttag(self, tag, attrs):
+                  super().__init__(); self.links=[]; self.cur=None
+              def handle_starttag(self,tag,attrs):
                   a=dict(attrs)
-                  if tag=="a" and "re-card-link" in a.get("class",""):
-                      self.active={"href":a.get("href",""),"text":""}
-                      self.cards.append(self.active)
+                  if tag=="a" and a.get("href"):
+                      self.cur={"href":a["href"],"class":a.get("class",""),"text":""}; self.links.append(self.cur)
               def handle_data(self,data):
-                  if self.active:
+                  if self.cur:
                       t=" ".join(data.split())
-                      if t: self.active["text"] += (" " if self.active["text"] else "") + t
+                      if t:self.cur["text"]+=(" " if self.cur["text"] else "")+t
               def handle_endtag(self,tag):
-                  if tag=="a": self.active=None
+                  if tag=="a":self.cur=None
 
-          status, home = get("/")
-          print("HOME_STATUS", status, "BYTES", len(home))
-          print("RECENT_SECTION", excerpt(home, '<section class="anime-section" id="recentSection">', 100, 9000))
-          print("ALL_PANEL", excerpt(home, 'class="home-tab-panel', 100, 5000))
-          pop = re.search(r'<div[^>]*class="[^"]*home-tab-panel[^"]*"[^>]*data-tab="popular"[^>]*>', home, re.I)
-          print("POPULAR_PANEL", home[pop.start():pop.start()+5000] if pop else "NOT FOUND")
-          print("HOME_TAB_MARKERS", re.findall(r'<[^>]+class="[^"]*home-tab-panel[^"]*"[^>]*>', home, re.I)[:12])
+          # Player config APIs from the currently listed episode.
+          status,watch,_=site("/watch/beyond-time-s-gaze-episode-51")
+          print("WATCH",status,len(watch))
+          initial=re.search(r'data-watch-initial-player-config[^>]*>(.*?)</script>',watch,re.S)
+          print("INITIAL_PLAYER_JSON",initial.group(1)[:1200] if initial else "NOT FOUND")
+          config_paths=[]
+          for m in re.finditer(r'data-player-config-url="([^"]+)"',watch):
+              p=html.unescape(m.group(1))
+              if p not in config_paths:config_paths.append(p)
+          print("CONFIG_PATHS",config_paths)
+          for p in config_paths:
+              code,body,_=site(p,"https://donghuanation.com/watch/beyond-time-s-gaze-episode-51")
+              print("CONFIG",p,"HTTP",code,body[:1800])
+              try: cfg=json.loads(body)
+              except Exception: continue
+              provider=cfg.get("provider","")
+              embed=cfg.get("embed_url","")
+              if provider=="dailymotion" and cfg.get("video_id"):
+                  dm="https://www.dailymotion.com/player/metadata/video/"+cfg["video_id"]
+                  dcode,dbody,dh=fetch(dm,BASE+"/")
+                  print("DM_METADATA",dcode,"SET_COOKIE",dh.get("Set-Cookie","")[:500],"BODY",dbody[:2800])
+                  try:
+                      dj=json.loads(dbody); q=dj.get("qualities",{})
+                      print("DM_QUALITY_KEYS",list(q.keys()),"AUTO",str(q.get("auto",[]))[:1200])
+                  except Exception as e:print("DM_JSON_ERROR",repr(e))
+              if embed:
+                  if "/stream/embed/" in embed:
+                      token=embed.rsplit("/",1)[-1].split("?",1)[0]
+                      try:
+                          decoded=base64.b64decode(token+"="*((4-len(token)%4)%4)).decode("utf-8","replace")
+                          payload=json.loads(decoded)
+                          embed=payload.get("u",embed)
+                          print("EMBED_TOKEN_JSON",payload)
+                      except Exception as e:print("EMBED_DECODE_ERROR",repr(e))
+                  embed_url=urljoin(BASE+"/",embed)
+                  ecode,ehtml,_=fetch(embed_url,BASE+"/watch/beyond-time-s-gaze-episode-51")
+                  print("EMBED_PAGE",provider,ecode,embed_url,"BYTES",len(ehtml),"START",ehtml[:1800])
+                  cfgurl=re.search(r'https?://xianxiaplayer\.online/api/v1/embed/[A-Za-z0-9-]+/config\?token=[^"\'<>\s]+',ehtml)
+                  if cfgurl:
+                      pcode,pbody,_=fetch(cfgurl.group(0),embed_url)
+                      print("XIANXIA_CONFIG",pcode,pbody[:3000])
+                  else:
+                      print("XIANXIA_CONFIG_URL_NOT_FOUND")
 
-          for q in ("Way","Against"):
-              status, html = get("/search?q=" + q)
-              p=Cards(); p.feed(html)
-              print("SEARCH",q,"STATUS",status,"BYTES",len(html),"CARDS",p.cards[:35])
-              print("SEARCH_CARD_HTML", excerpt(html, 'class="re-card-link"', 250, 1400))
+          # Episode detail page and the episode-range navigation.
+          code,detail,_=site("/anime/beyond-time-s-gaze")
+          print("SERIES_DETAIL",code,"BYTES",len(detail))
+          lp=LinkParser();lp.feed(detail)
+          eps=[x for x in lp.links if "/watch/" in x["href"]]
+          print("SERIES_EPISODE_LINKS",len(eps),eps[:70])
+          print("SERIES_EPISODE_API_STRINGS",re.findall(r'[^"\']{0,100}(?:episode|episodes|season)[^"\']{0,140}',detail,re.I)[:45])
+          print("SERIES_PAGINATION_MARKUP",re.findall(r'<[^>]+(?:episode|season|page)[^>]*(?:>|$)',detail,re.I)[:40])
 
-          status, watch = get("/watch/beyond-time-s-gaze-episode-51")
-          print("WATCH_STATUS",status,"BYTES",len(watch))
-          print("PLAYER_CONFIG_JSON",excerpt(watch,"data-watch-initial-player-config",100,1400))
-          urls = re.findall(r'data-player-config-url="([^"]+)"',watch)
-          print("PLAYER_CONFIG_URLS",urls)
-          for raw in urls:
-              path = raw.replace("&amp;","&")
-              code, body = get(path)
-              print("PLAYER_API",path,"HTTP",code,"BODY",body[:3500])
+          for n in (1,20,21,31,51):
+              code,body,_=site(f"/watch/beyond-time-s-gaze-episode-{n}")
+              h1=re.search(r'<h1[^>]*>(.*?)</h1>',body,re.S|re.I)
+              print("EPISODE_PROBE",n,"HTTP",code,"H1",re.sub(r'<[^>]+>',' ',h1.group(1)).strip() if h1 else "NO_H1","BYTES",len(body))
+          print("WATCH_RANGE_CONTEXT",watch[max(0,watch.find("001-031")-1200):watch.find("001-031")+1800])
           PY
