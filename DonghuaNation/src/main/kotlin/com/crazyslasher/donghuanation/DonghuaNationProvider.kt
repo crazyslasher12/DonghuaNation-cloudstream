@@ -205,6 +205,160 @@ class DonghuaNationProvider : MainAPI() {
         val watchUrl = absoluteUrl(data) ?: return false
         val html = app.get(watchUrl, referer = mainUrl).text
         val doc = Jsoup.parse(html, watchUrl)
+        // Current DonghuaNation player flow is API-driven. The server buttons
+        // expose data-player-config-url; resolve the config API before generic scraping.
+        var apiLinksFound = false
+        val serverButtons = doc.select("button[data-player-config-url]")
+        val visitedPlayers = linkedSetOf<String>()
+
+        fun emitHls(streamUrl: String, label: String, streamReferer: String, headers: Map<String, String>) {
+            val url = absoluteUrl(streamUrl, streamReferer) ?: return
+            if (!url.contains(".m3u8", true)) return
+            callback(newExtractorLink(source = name, name = label, url = url, type = ExtractorLinkType.M3U8) {
+                referer = streamReferer
+                this.headers = headers
+            })
+            apiLinksFound = true
+        }
+
+        fun emitPlaylist(masterUrl: String, label: String, streamReferer: String, headers: Map<String, String>) {
+            val master = absoluteUrl(masterUrl, streamReferer) ?: return
+            emitHls(master, "$label · Auto", streamReferer, headers)
+            try {
+                val playlist = app.get(master, headers = headers, referer = streamReferer).text
+                val lines = playlist.lines()
+                for (i in lines.indices) {
+                    if (!lines[i].contains("#EXT-X-STREAM-INF", true)) continue
+                    val resolution = Regex("""RESOLUTION=\d+x(\d+)""", RegexOption.IGNORE_CASE)
+                        .find(lines[i])?.groupValues?.getOrNull(1)
+                    val variantRaw = lines.getOrNull(i + 1)?.trim().orEmpty()
+                    if (variantRaw.isBlank() || variantRaw.startsWith("#")) continue
+                    val variant = absoluteUrl(variantRaw, master) ?: continue
+                    val quality = resolution?.let { "\${it}p" } ?: "Variant"
+                    emitHls(variant, "$label · $quality", streamReferer, headers)
+                }
+            } catch (_: Exception) {
+                // Keep the master link if variant discovery is blocked.
+            }
+        }
+
+        for (button in serverButtons) {
+            val configPath = button.attr("data-player-config-url").trim()
+            if (configPath.isBlank()) continue
+            val serverName = button.text().trim().ifBlank { "DonghuaNation Server" }
+            try {
+                val configUrl = absoluteUrl(configPath, watchUrl) ?: continue
+                val configText = app.get(configUrl, referer = watchUrl).text
+                val config = org.json.JSONObject(configText)
+
+                if (config.optString("provider") == "dailymotion") {
+                    val videoId = config.optString("video_id")
+                    if (videoId.isBlank()) continue
+                    val playerId = config.optString("player_id").ifBlank { "x1j18a" }
+                    if (!visitedPlayers.add("dm:$videoId")) continue
+                    val metadataUrl = "https://www.dailymotion.com/player/metadata/video/$videoId"
+                    val metadataText = app.get(
+                        metadataUrl,
+                        headers = mapOf("User-Agent" to "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36"),
+                        referer = mainUrl
+                    ).text
+                    val metadata = org.json.JSONObject(metadataText)
+                    val qualities = metadata.optJSONObject("qualities") ?: continue
+                    val autoEntries = qualities.optJSONArray("auto")
+                    val autoUrl = autoEntries?.optJSONObject(0)?.optString("url").orEmpty()
+                    val streamHeaders = linkedMapOf(
+                        "User-Agent" to "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36",
+                        "Referer" to "https://geo.dailymotion.com/player/$playerId.html?video=$videoId"
+                    )
+                    val visitor = Regex("""[?&]dmV1st=([A-Za-z0-9]+)""")
+                        .find(autoUrl)?.groupValues?.getOrNull(1)
+                    if (!visitor.isNullOrBlank()) streamHeaders["Cookie"] = "v1st=$visitor"
+
+                    val subtitles = metadata.optJSONObject("subtitles")?.optJSONObject("data")
+                    if (subtitles != null) {
+                        val keys = subtitles.keys()
+                        while (keys.hasNext()) {
+                            val key = keys.next()
+                            val entry = subtitles.optJSONObject(key) ?: continue
+                            val urls = entry.optJSONArray("urls") ?: continue
+                            val subtitleUrl = urls.optString(0)
+                            if (subtitleUrl.isNotBlank()) {
+                                subtitleCallback(SubtitleFile(entry.optString("label").ifBlank { key }, subtitleUrl))
+                            }
+                        }
+                    }
+                    if (autoUrl.isNotBlank()) {
+                        emitPlaylist(autoUrl, serverName, streamHeaders["Referer"]!!, streamHeaders)
+                    }
+                    val qualityKeys = qualities.keys()
+                    while (qualityKeys.hasNext()) {
+                        val qualityKey = qualityKeys.next()
+                        if (qualityKey == "auto" || !qualityKey.matches(Regex("""\d+"""))) continue
+                        val entries = qualities.optJSONArray(qualityKey) ?: continue
+                        for (i in 0 until entries.length()) {
+                            val direct = entries.optJSONObject(i)?.optString("url").orEmpty()
+                            if (direct.isNotBlank()) emitHls(
+                                direct, "$serverName · \${qualityKey}p", streamHeaders["Referer"]!!, streamHeaders
+                            )
+                        }
+                    }
+                    continue
+                }
+
+                var embedUrl = config.optString("embed_url")
+                if (embedUrl.isBlank()) continue
+                if (embedUrl.contains("/stream/embed/")) {
+                    val encoded = embedUrl.substringAfterLast('/').substringBefore('?')
+                    val decoded = runCatching { base64Decode(encoded) }.getOrNull().orEmpty()
+                    embedUrl = runCatching { org.json.JSONObject(decoded).optString("u") }.getOrDefault("")
+                }
+                embedUrl = absoluteUrl(embedUrl, configUrl) ?: continue
+                if (!embedUrl.contains("xianxiaplayer.online", true)) {
+                    if (!embedUrl.contains("rumble.com", true) &&
+                        loadExtractor(embedUrl, referer = watchUrl, subtitleCallback, callback)
+                    ) apiLinksFound = true
+                    continue
+                }
+                if (!visitedPlayers.add(embedUrl)) continue
+
+                val embedHtml = app.get(embedUrl, referer = watchUrl).text
+                val configEndpoint = Regex(
+                    """https://xianxiaplayer\.online/api/v1/embed/[A-Za-z0-9-]+/config\?token=[^"'<>\s]+"""
+                ).find(embedHtml)?.value ?: continue
+                val playerConfigUrl = absoluteUrl(configEndpoint, embedUrl) ?: continue
+                val playerConfigText = app.get(playerConfigUrl, referer = embedUrl).text
+                val playerConfig = org.json.JSONObject(playerConfigText).optJSONObject("data") ?: continue
+                val sourcesArray = playerConfig.optJSONArray("sources") ?: continue
+                var masterUrl = ""
+                for (i in 0 until sourcesArray.length()) {
+                    val candidate = sourcesArray.optJSONObject(i)?.optString("src").orEmpty()
+                    if (candidate.isNotBlank()) { masterUrl = candidate; break }
+                }
+                if (masterUrl.isBlank()) continue
+
+                val tracks = playerConfig.optJSONArray("tracks")
+                if (tracks != null) {
+                    for (i in 0 until tracks.length()) {
+                        val track = tracks.optJSONObject(i) ?: continue
+                        val subtitleUrl = track.optString("src")
+                        val language = track.optString("label").ifBlank { track.optString("srclang") }
+                        if (subtitleUrl.isNotBlank() && language.isNotBlank()) {
+                            subtitleCallback(SubtitleFile(language, subtitleUrl))
+                        }
+                    }
+                }
+                val playerHeaders = mapOf(
+                    "User-Agent" to "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36",
+                    "Referer" to embedUrl
+                )
+                emitPlaylist(masterUrl, serverName, embedUrl, playerHeaders)
+            } catch (_: Exception) {
+                // A failed mirror must not block the other server buttons.
+            }
+        }
+
+        if (apiLinksFound) return true
+
         val sources = linkedSetOf<String>()
 
         fun addCandidate(rawValue: String?, baseUrl: String = watchUrl) {
