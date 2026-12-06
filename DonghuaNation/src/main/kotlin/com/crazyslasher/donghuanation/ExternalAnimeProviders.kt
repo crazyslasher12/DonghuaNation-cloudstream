@@ -130,6 +130,12 @@ private abstract class HtmlAnimePort : MainAPI() {
 class AnimeGGPort : HtmlAnimePort() {
     override var mainUrl = "https://www.animegg.org"
     override var name = "AnimeGG"
+    override fun searchUrl(query: String) = "$mainUrl/search?q=${URLEncoder.encode(query, "UTF-8")}"
+    override fun mainUrlFor(request: MainPageRequest, page: Int): String {
+        val size = if (request.name.contains("Recently", true)) 10 else 25
+        val offset = (page - 1).coerceAtLeast(0) * size
+        return if (request.name.contains("Popular", true)) "$mainUrl/popular-series?start=$offset" else "$mainUrl/releases?start=$offset"
+    }
     override fun cards(doc: org.jsoup.nodes.Document): List<SearchResponse> {
         val out = linkedMapOf<String, SearchResponse>()
         for (a in doc.select("a.mse")) {
@@ -325,8 +331,8 @@ class AnimeParadisePort : MainAPI() {
     override val hasMainPage = true
     override val supportedTypes = setOf(TvType.Anime, TvType.OVA, TvType.Movie)
     private val apiUrl = "https://api.animeparadise.moe"
-    private fun getJson(url: String) = JSONObject(app.get(url, referer = mainUrl).text)
-    private fun list(params: String): List<SearchResponse> {
+    private suspend fun getJson(url: String) = JSONObject(app.get(url, referer = mainUrl).text)
+    private suspend fun list(params: String): List<SearchResponse> {
         val body = getJson("$apiUrl/search?$params")
         val arr = body.optJSONArray("data") ?: JSONArray()
         return (0 until arr.length()).mapNotNull { i ->
@@ -354,7 +360,7 @@ class AnimeParadisePort : MainAPI() {
     }
     override suspend fun search(query: String): List<SearchResponse>? =
         list("q=${URLEncoder.encode(query, "UTF-8")}&page=1&limit=20")
-    private fun anime(slug: String) = getJson("$apiUrl/anime/${URLEncoder.encode(slug, "UTF-8")}").optJSONObject("data")
+    private suspend fun anime(slug: String) = getJson("$apiUrl/anime/${URLEncoder.encode(slug, "UTF-8")}").optJSONObject("data")
         ?: JSONObject()
     override suspend fun load(url: String): LoadResponse? {
         val details = anime(url)
@@ -403,7 +409,7 @@ class AnimeXPort : MainAPI() {
     override val supportedTypes = setOf(TvType.Anime, TvType.OVA, TvType.Movie)
     private val catalog = "https://graphql.animex.one"
     private val streams = "https://pp.animex.one"
-    private fun gql(query: String, variables: JSONObject = JSONObject()): JSONObject {
+    private suspend fun gql(query: String, variables: JSONObject = JSONObject()): JSONObject {
         val body = JSONObject().put("query", query).put("variables", variables)
         val response = app.post("$catalog/graphql", data = body.toString(), headers = mapOf("Content-Type" to "application/json"))
         return JSONObject(response.text).optJSONObject("data") ?: JSONObject()
@@ -423,7 +429,7 @@ class AnimeXPort : MainAPI() {
             addDubStatus(dubExist = node.optInt("dubCount") > 0, subExist = node.optInt("subCount", 1) > 0)
         }
     }
-    private fun catalogue(queryText: String, page: Int): List<SearchResponse> {
+    private suspend fun catalogue(queryText: String, page: Int): List<SearchResponse> {
         val filter = JSONObject().put("includeAdult", false)
         if (queryText.isNotBlank()) filter.put("query", queryText)
         val variables = JSONObject().put("f", filter)
@@ -462,7 +468,7 @@ class AnimeXPort : MainAPI() {
                     season = 1
                 }
             }
-        }.flatten().flatten().sortedByDescending { it.episode ?: 0 }
+        }.flatten().sortedByDescending { it.episode ?: 0 }
         return newAnimeLoadResponse(title, "$mainUrl/anime/$url", TvType.Anime) {
             posterUrl = cover(node)
             this.plot = node.optString("description").takeIf { it.isNotBlank() }
