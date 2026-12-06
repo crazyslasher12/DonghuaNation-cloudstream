@@ -233,6 +233,62 @@ class DonghuaNationProvider : MainAPI() {
             if (onclick.isNotBlank()) Regex("""https?://[^\s"'<>]+""").findAll(onclick).forEach { addCandidate(it.value) }
         }
 
+        // DonghuaNation's player can store each server as a Base64-encoded HTML
+        // fragment inside an option value (the Mobius/AnimeX-style player pattern).
+        // Decode those values before searching for iframe/video URLs; scanning the
+        // raw option value alone only sees opaque Base64 and returns no links.
+        val serverOptions = doc.select(
+            ".mobius option, option[data-index], select option[value], [data-server][data-src], [data-server][data-url]"
+        )
+        for (option in serverOptions) {
+            val encoded = listOf(
+                "value", "data-src", "data-url", "data-link", "data-embed", "data-content"
+            ).firstNotNullOfOrNull { key ->
+                option.attr(key).trim().takeIf { it.isNotBlank() }
+            } ?: continue
+
+            addCandidate(encoded)
+            val decoded = runCatching { base64Decode(encoded) }.getOrNull()
+                ?.trim()
+                ?.takeIf { it.isNotBlank() && it != encoded }
+                ?: continue
+
+            // Some providers encode a complete iframe fragment, others encode
+            // only the final URL. Handle both without assuming a particular host.
+            addCandidate(decoded)
+            val decodedDoc = Jsoup.parse(decoded, watchUrl)
+            decodedDoc.select(
+                "iframe[src], video[src], video source[src], source[src], a[href], [data-src], [data-url], [data-link], [data-embed]"
+            ).forEach { decodedEl ->
+                listOf("src", "data-src", "data-url", "data-link", "data-embed", "href").forEach { key ->
+                    val nestedValue = decodedEl.attr("abs:$key").ifBlank { decodedEl.attr(key) }
+                    if (nestedValue.isNotBlank()) addCandidate(nestedValue)
+                }
+            }
+            Regex("""https?://[^\\s"'<>\\]+""").findAll(decoded)
+                .forEach { addCandidate(it.value) }
+        }
+
+        // Some player scripts keep Base64-encoded server payloads outside <option>.
+        // Only inspect long Base64-looking literals to avoid decoding ordinary text.
+        doc.select("script:not([src])").forEach { script ->
+            val scriptText = script.data().ifBlank { script.html() }
+            Regex("""["']([A-Za-z0-9_+/=-]{48,})["']""").findAll(scriptText).forEach { match ->
+                val encoded = match.groupValues[1]
+                val decoded = runCatching { base64Decode(encoded) }.getOrNull()
+                    ?.takeIf { it.contains("iframe", true) || it.contains("http", true) || it.contains("video", true) }
+                    ?: return@forEach
+                addCandidate(decoded)
+                val decodedDoc = Jsoup.parse(decoded, watchUrl)
+                decodedDoc.select("iframe[src], video[src], source[src], a[href]").forEach { decodedEl ->
+                    listOf("src", "href").forEach { key ->
+                        val nestedValue = decodedEl.attr("abs:$key").ifBlank { decodedEl.attr(key) }
+                        if (nestedValue.isNotBlank()) addCandidate(nestedValue)
+                    }
+                }
+            }
+        }
+
         // Dailymotion's current embed format carries the video ID on the script tag.
         doc.select("script[data-video]").forEach { script ->
             val videoId = script.attr("data-video").trim()
@@ -327,7 +383,7 @@ class DonghuaNationProvider : MainAPI() {
                     })
                     found = true
                 } else if (
-                    !isSameSite(source) && loadExtractor(source, subtitleCallback, callback)
+                    !isSameSite(source) && loadExtractor(source, referer = watchUrl, subtitleCallback, callback)
                 ) {
                     found = true
                 }
