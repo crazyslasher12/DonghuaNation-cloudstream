@@ -136,9 +136,17 @@ class DonghuaNationProvider : MainAPI() {
     }
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse? {
-        val target = pageUrl(mainUrl, page)
-        val html = app.get(target, referer = mainUrl).text
         val panel = request.data.takeIf { it == "new-release" || it == "popular" }
+        // DonghuaNation serves its Recently Updated tab and its pagination
+        // through ru_tab/nr_pg. Request that server-rendered tab directly so
+        // CloudStream receives the site's actual newest-first ordering.
+        val target = if (panel != null) {
+            val pageParam = if (page > 1) "&nr_pg=$page" else ""
+            "$mainUrl/?ru_tab=$panel$pageParam"
+        } else {
+            pageUrl(mainUrl, page)
+        }
+        val html = app.get(target, referer = mainUrl).text
         val results = parseCards(html, target, panel)
         return newHomePageResponse(request.name, results, hasNext = results.isNotEmpty() && page < 10)
     }
