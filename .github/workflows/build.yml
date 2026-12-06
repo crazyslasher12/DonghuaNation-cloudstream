@@ -27,8 +27,11 @@ jobs:
         with:
           validate-wrappers: false
       - name: Build plugin and repository index
+        run: gradle make makePluginsJson
+      - name: Merge verified external providers
         run: |
-          gradle make makePluginsJson
+          jq -s '.[0] + .[1]' build/plugins.json extras.json > /tmp/plugins.json
+          cp /tmp/plugins.json build/plugins.json
       - name: Collect build output
         run: |
           mkdir -p /tmp/cs-build
@@ -36,6 +39,7 @@ jobs:
           cp build/plugins.json /tmp/cs-build/plugins.json
           cp repo.json /tmp/cs-build/repo.json
           test -s /tmp/cs-build/plugins.json
+          jq -e 'length >= 3' /tmp/cs-build/plugins.json
           ls -la /tmp/cs-build
       - name: Publish builds branch
         run: |
