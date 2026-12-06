@@ -281,7 +281,7 @@ class DonghuaNationProvider : MainAPI() {
             val serverName = button.text().trim().ifBlank { "DonghuaNation Server" }
             try {
                 val configUrl = absoluteUrl(configPath, watchUrl) ?: continue
-                val configText = app.get(configUrl, referer = watchUrl).text
+                val configText = app.get(configUrl, referer = mainUrl).text
                 val config = org.json.JSONObject(configText)
 
                 if (config.optString("provider") == "dailymotion") {
@@ -383,7 +383,7 @@ class DonghuaNationProvider : MainAPI() {
                 }
                 if (!visitedPlayers.add(embedUrl)) continue
 
-                val embedHtml = app.get(embedUrl, referer = watchUrl).text
+                val embedHtml = app.get(embedUrl, referer = mainUrl).text
                 val configEndpoint = Regex(
                     """https://xianxiaplayer\.online/api/v1/embed/[A-Za-z0-9-]+/config\?token=[^"'<>\s]+"""
                 ).find(embedHtml)?.value ?: continue
