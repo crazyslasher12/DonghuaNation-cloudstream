@@ -192,7 +192,7 @@ class DonghuaNationProvider : MainAPI() {
         // Standard and lazy-loaded player elements, including alternate data attributes.
         doc.select("iframe, video, source, a[href], [data-src], [data-url], [data-link], [data-embed], [data-iframe], [data-href]").forEach { el ->
             listOf("src", "data-src", "data-lazy-src", "data-url", "data-link", "data-embed", "data-iframe", "data-href", "href", "content").forEach { key ->
-                val value = el.attr(key)
+                val value = el.absUrl(key).ifBlank { el.attr(key) }
                 if (value.isNotBlank()) addCandidate(value)
             }
             val onclick = el.attr("onclick")
