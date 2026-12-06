@@ -273,7 +273,7 @@ class DonghuaNationProvider : MainAPI() {
                         "Referer" to "https://geo.dailymotion.com/player/$playerId.html?video=$metadataId"
                     )
                     val cookiePairs = linkedMapOf<String, String>()
-                    val cookieMatches = Regex("""(?:^|[,;])\\s*([A-Za-z0-9_]+)=([^;,\\s]+)""").findAll(metadataCookie)
+                    val cookieMatches = Regex("""(?:^|[,;])\s*([A-Za-z0-9_]+)=([^;,\s]+)""").findAll(metadataCookie)
                     for (match in cookieMatches) {
                         val cookieName = match.groupValues[1]
                         if (cookieName == "v1st" || cookieName == "dmvk" || cookieName == "ts") {
