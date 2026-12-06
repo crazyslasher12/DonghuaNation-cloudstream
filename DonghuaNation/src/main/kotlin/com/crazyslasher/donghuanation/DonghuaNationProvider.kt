@@ -15,13 +15,11 @@ class DonghuaNationProvider : MainAPI() {
     override val hasQuickSearch = true
     override val supportedTypes = setOf(TvType.Anime, TvType.OVA, TvType.Movie)
 
-    // Mirror the site's own homepage tabs instead of mixing all titles together.
+    // Use the site's real query-based catalogue tabs; hash-only tabs are not server routes.
     override val mainPage = listOf(
-        MainPageData("New Releases", "$mainUrl/#new-release", false),
-        MainPageData("Popular Now", "$mainUrl/#popular", false),
-        MainPageData("Airing Schedule", "$mainUrl/#schedule", false),
-        MainPageData("Coming Soon", "$mainUrl/#future", false),
-        MainPageData("Browse All", "$mainUrl/#all", false)
+        MainPageData("Recently Updated", mainUrl, false),
+        MainPageData("New Donghua", "$mainUrl/?ru_tab=new-release", false),
+        MainPageData("Completed Donghua", "$mainUrl/?ru_tab=completed", false)
     )
 
     private fun absoluteUrl(raw: String, baseUrl: String = mainUrl): String? {
@@ -82,12 +80,12 @@ class DonghuaNationProvider : MainAPI() {
             .trim()
 
     private fun parseCards(html: String, pageUrl: String, panel: String? = null): List<SearchResponse> {
-        // Parse the site's named homepage panels and each anime card only once.
+        // Site redesigns have changed card class names repeatedly. Discover links first,
+        // then use the nearest image-bearing ancestor as the card container.
         val doc = Jsoup.parse(html, pageUrl)
-        val selector = panel?.let { ".home-tab-panel[data-tab='$it'] .anime-card" } ?: ".anime-card"
         val results = linkedMapOf<String, SearchResponse>()
-        for (card in doc.select(selector)) {
-            val a = card.selectFirst("a[href*='/anime/']") ?: card.selectFirst("a[href*='/watch/']") ?: continue
+        for (a in doc.select("a[href*='/anime/'], a[href*='/watch/']")) {
+            val card = a.parents().firstOrNull { it.selectFirst("img") != null } ?: a
             val rawHref = a.absUrl("href").ifBlank { absoluteUrl(a.attr("href"), pageUrl) ?: continue }
             val href = if (rawHref.contains("/anime/")) rawHref.substringBefore("?") else {
                 val slug = Regex("""/watch/([a-z0-9-]+?)-episode-\d+""", RegexOption.IGNORE_CASE)
@@ -114,10 +112,9 @@ class DonghuaNationProvider : MainAPI() {
     }
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse? {
-        val panel = request.data.substringAfter('#', "").takeIf { it.isNotBlank() }
-        val target = pageUrl(request.data.substringBefore('#'), page)
+        val target = pageUrl(request.data, page)
         val html = app.get(target, referer = mainUrl).text
-        val results = parseCards(html, target, panel)
+        val results = parseCards(html, target)
         return newHomePageResponse(request.name, results, hasNext = results.isNotEmpty() && page < 10)
     }
 
