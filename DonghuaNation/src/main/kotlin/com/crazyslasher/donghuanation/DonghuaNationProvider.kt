@@ -5,6 +5,7 @@ import com.lagradost.cloudstream3.utils.*
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
 import java.net.URLEncoder
+import java.net.URI
 import java.util.Locale
 
 class DonghuaNationProvider : MainAPI() {
@@ -24,13 +25,14 @@ class DonghuaNationProvider : MainAPI() {
         MainPageData("Completed Donghua", "$mainUrl/search?status=Completed", false)
     )
 
-    private fun absoluteUrl(raw: String): String? {
+    private fun absoluteUrl(raw: String, baseUrl: String = mainUrl): String? {
         val value = raw.trim()
         if (value.isBlank() || value.startsWith("data:")) return null
-        return when {
-            value.startsWith("https://", true) || value.startsWith("http://", true) -> value
-            value.startsWith("//") -> "https:$value"
-            else -> mainUrl.trimEnd('/') + "/" + value.trimStart('/')
+        return try {
+            val resolved = URI(baseUrl).resolve(value).toString()
+            resolved.takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -182,10 +184,11 @@ class DonghuaNationProvider : MainAPI() {
                 .replace("\\u0026", "&")
                 .replace("\\u003d", "=")
                 .replace("\\u002f", "/")
-            if (value.startsWith("//")) value = "https:$value"
-            if (value.startsWith("http://") || value.startsWith("https://")) {
-                value = value.trimEnd('.', ',', ';', ')', ']', '}')
-                if (!value.contains("javascript:", true) && !value.startsWith("data:")) sources.add(value)
+            value = absoluteUrl(value, watchUrl) ?: return
+            value = value.trimEnd('.', ',', ';', ')', ']', '}')
+            if ((value.startsWith("http://") || value.startsWith("https://")) &&
+                !value.contains("javascript:", true) && !value.startsWith("data:")) {
+                sources.add(value)
             }
         }
 
@@ -211,6 +214,9 @@ class DonghuaNationProvider : MainAPI() {
             val normalized = text.replace("\\/", "/").replace("\\u002F", "/", true)
                 .replace("\\u003A", ":", true).replace("&amp;", "&")
             Regex("""https?://[^\s"'<>\\]+""").findAll(normalized).forEach { addCandidate(it.value) }
+            // Player configs often store relative file/embed paths rather than absolute URLs.
+            Regex("""["']((?:\.\.?/|/)[^"'<>\s]+)["']""")
+                .findAll(normalized).forEach { match -> addCandidate(match.groupValues[1]) }
             if (el.tagName() == "iframe" && text.isNotBlank()) {
                 val nested = Jsoup.parse(text, watchUrl)
                 nested.select("[src], [data-src], [data-url], a[href]").forEach { nestedEl ->
