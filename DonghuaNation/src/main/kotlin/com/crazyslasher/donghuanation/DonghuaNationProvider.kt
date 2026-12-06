@@ -317,9 +317,11 @@ class DonghuaNationProvider : MainAPI() {
                 }
                 embedUrl = absoluteUrl(embedUrl, configUrl) ?: continue
                 if (!embedUrl.contains("xianxiaplayer.online", true)) {
-                    if (!embedUrl.contains("rumble.com", true) &&
-                        loadExtractor(embedUrl, referer = watchUrl, subtitleCallback, callback)
-                    ) apiLinksFound = true
+                    // Let CloudStream's registered extractors try every external mirror,
+                    // including Rumble; unsupported hosts simply return no links.
+                    if (loadExtractor(embedUrl, referer = watchUrl, subtitleCallback, callback)) {
+                        apiLinksFound = true
+                    }
                     continue
                 }
                 if (!visitedPlayers.add(embedUrl)) continue
