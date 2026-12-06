@@ -413,7 +413,7 @@ class DonghuaNationProvider : MainAPI() {
                     "User-Agent" to "Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36",
                     "Referer" to "https://xianxiaplayer.online/"
                 )
-                emitPlaylist(masterUrl, serverName, embedUrl, playerHeaders)
+                emitPlaylist(masterUrl, serverName, "https://xianxiaplayer.online/", playerHeaders)
             } catch (_: Exception) {
                 // A failed mirror must not block the other server buttons.
             }
