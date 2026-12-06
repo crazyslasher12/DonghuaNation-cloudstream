@@ -267,15 +267,27 @@ class DonghuaNationProvider : MainAPI() {
                     val qualities = metadata.optJSONObject("qualities") ?: continue
                     val autoEntries = qualities.optJSONArray("auto")
                     val autoUrl = autoEntries?.optJSONObject(0)?.optString("url").orEmpty()
+                    val metadataId = metadata.optString("id").ifBlank { videoId }
                     val streamHeaders = linkedMapOf(
-                        "User-Agent" to "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36",
-                        "Referer" to "https://geo.dailymotion.com/player/$playerId.html?video=$videoId"
+                        "User-Agent" to "Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36",
+                        "Referer" to "https://geo.dailymotion.com/player/$playerId.html?video=$metadataId"
                     )
-                    val visitor = Regex("""(?:^|[,;])\s*v1st=([^;,\s]+)""")
-                        .find(metadataCookie)?.groupValues?.getOrNull(1)
-                        ?: Regex("""[?&]dmV1st=([A-Za-z0-9]+)""")
+                    val cookiePairs = linkedMapOf<String, String>()
+                    val cookieMatches = Regex("""(?:^|[,;])\\s*([A-Za-z0-9_]+)=([^;,\\s]+)""").findAll(metadataCookie)
+                    for (match in cookieMatches) {
+                        val cookieName = match.groupValues[1]
+                        if (cookieName == "v1st" || cookieName == "dmvk" || cookieName == "ts") {
+                            cookiePairs[cookieName] = match.groupValues[2]
+                        }
+                    }
+                    if (!cookiePairs.containsKey("v1st")) {
+                        val visitor = Regex("""[?&]dmV1st=([A-Za-z0-9]+)""")
                             .find(autoUrl)?.groupValues?.getOrNull(1)
-                    if (!visitor.isNullOrBlank()) streamHeaders["Cookie"] = "v1st=$visitor"
+                        if (!visitor.isNullOrBlank()) cookiePairs["v1st"] = visitor
+                    }
+                    if (cookiePairs.isNotEmpty()) {
+                        streamHeaders["Cookie"] = cookiePairs.entries.joinToString("; ") { it.key + "=" + it.value }
+                    }
 
                     val subtitles = metadata.optJSONObject("subtitles")?.optJSONObject("data")
                     if (subtitles != null) {
@@ -353,8 +365,8 @@ class DonghuaNationProvider : MainAPI() {
                     }
                 }
                 val playerHeaders = mapOf(
-                    "User-Agent" to "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36",
-                    "Referer" to embedUrl
+                    "User-Agent" to "Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36",
+                    "Referer" to "https://xianxiaplayer.online/"
                 )
                 emitPlaylist(masterUrl, serverName, embedUrl, playerHeaders)
             } catch (_: Exception) {
