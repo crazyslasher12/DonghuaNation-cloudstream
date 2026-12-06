@@ -253,23 +253,26 @@ class DonghuaNationProvider : MainAPI() {
 
         suspend fun emitPlaylist(masterUrl: String, label: String, streamReferer: String, headers: Map<String, String>) {
             val master = absoluteUrl(masterUrl, streamReferer) ?: return
-            emitHls(master, "$label · Auto", streamReferer, headers)
             try {
                 val playlist = app.get(master, headers = headers, referer = streamReferer).text
                 val lines = playlist.lines()
+                val emittedVariants = linkedSetOf<String>()
                 for (i in lines.indices) {
                     if (!lines[i].contains("#EXT-X-STREAM-INF", true)) continue
-                    val resolution = Regex("""RESOLUTION=\d+x(\d+)""", RegexOption.IGNORE_CASE)
+                    val resolution = Regex("""RESOLUTION=\\d+x(\\d+)""", RegexOption.IGNORE_CASE)
                         .find(lines[i])?.groupValues?.getOrNull(1)
                     val variantRaw = lines.getOrNull(i + 1)?.trim().orEmpty()
                     if (variantRaw.isBlank() || variantRaw.startsWith("#")) continue
                     val variant = absoluteUrl(variantRaw, master) ?: continue
+                    if (!emittedVariants.add(variant)) continue
                     val quality = resolution?.let { it + "p" } ?: "Variant"
                     emitHls(variant, "$label · $quality", streamReferer, headers)
                 }
             } catch (_: Exception) {
                 // Keep the master link if variant discovery is blocked.
             }
+            // Put Auto last so it remains the preferred adaptive choice.
+            emitHls(master, "$label · Auto", streamReferer, headers)
         }
 
         for (button in serverButtons) {
@@ -332,11 +335,11 @@ class DonghuaNationProvider : MainAPI() {
                             }
                         }
                     }
-                    // Keep Dailymotion's signed HLS master as one adaptive link.
-                    // Child quality playlists may be video-only; the master preserves
-                    // its AUDIO renditions so ExoPlayer can pair audio and video.
+                    // Expand the signed Dailymotion master into server-specific
+                    // quality links as well as the adaptive Auto link. Auto is emitted
+                    // last and retains the master manifest's audio renditions.
                     if (autoUrl.isNotBlank()) {
-                        emitHls(autoUrl, "$serverName · Auto", streamHeaders["Referer"]!!, streamHeaders)
+                        emitPlaylist(autoUrl, serverName, streamHeaders["Referer"]!!, streamHeaders)
                     }
                     continue
                 }
