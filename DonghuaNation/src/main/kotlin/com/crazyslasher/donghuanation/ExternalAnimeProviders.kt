@@ -489,13 +489,27 @@ class AnimeXPort : MainAPI() {
         val response = app.post(
             "$catalog/graphql",
             json = mapOf("query" to query, "variables" to variableMap),
-            headers = mapOf("Content-Type" to "application/json")
+            headers = mapOf(
+                "Content-Type" to "application/json",
+                "Accept" to "application/json",
+                "Origin" to mainUrl,
+                "Referer" to "$mainUrl/",
+                "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36"
+            )
         )
         return JSONObject(response.text).optJSONObject("data") ?: JSONObject()
     }
     private fun cover(node: JSONObject): String? {
         val image = node.opt("coverImage")
-        return if (image is JSONObject) image.optString("extraLarge").ifBlank { image.optString("large") } else image?.toString()
+        val obj = when (image) {
+            is JSONObject -> image
+            is String -> runCatching { JSONObject(image) }.getOrNull()
+            else -> null
+        }
+        return obj?.optString("extraLarge")?.takeIf { it.isNotBlank() }
+            ?: obj?.optString("large")?.takeIf { it.isNotBlank() }
+            ?: obj?.optString("medium")?.takeIf { it.isNotBlank() }
+            ?: image?.takeIf { it is String && it.startsWith("http") }?.toString()
     }
     private fun toSearch(node: JSONObject): SearchResponse? {
         val id = node.optString("id")
@@ -558,28 +572,82 @@ class AnimeXPort : MainAPI() {
     override suspend fun loadLinks(data: String, isCasting: Boolean, subtitleCallback: (SubtitleFile) -> Unit, callback: (ExtractorLink) -> Unit): Boolean {
         val p = data.split("/")
         if (p.size != 3) return false
-        val id = p[0]; val number = p[1]; val type = p[2]
-        val serversJson = JSONObject(app.get("$streams/rest/api/servers?id=$id&epNum=$number").text)
+        val id = URLEncoder.encode(p[0], "UTF-8")
+        val number = URLEncoder.encode(p[1], "UTF-8")
+        val type = p[2].takeIf { it == "dub" } ?: "sub"
+        val headers = mapOf(
+            "Accept" to "application/json",
+            "Origin" to mainUrl,
+            "Referer" to "$mainUrl/",
+            "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36"
+        )
+        val serversJson = JSONObject(app.get(
+            "$streams/rest/api/servers?id=$id&epNum=$number",
+            headers = headers,
+            referer = "$mainUrl/"
+        ).text)
         val providers = serversJson.optJSONArray(if (type == "dub") "dubProviders" else "subProviders") ?: JSONArray()
-        val known = listOf("nero", "loli", "yuki", "zuna", "sora")
+        val providerIds = (0 until providers.length()).mapNotNull { i ->
+            providers.optJSONObject(i)?.optString("id")?.takeIf { it.isNotBlank() }
+        }.ifEmpty { listOf("yuki") }
+
         var found = false
-        for (provider in known) {
-            var listed = false
-            for (i in 0 until providers.length()) if (providers.optJSONObject(i)?.optString("id") == provider) listed = true
-            if (!listed) continue
+        val seenSubtitles = linkedSetOf<String>()
+        for (provider in providerIds) {
             try {
-                val url = "$streams/rest/api/sources?id=$id&epNum=$number&type=$type&providerId=$provider"
-                val answer = JSONObject(app.get(url).text)
+                val sourceUrl = "$streams/rest/api/sources?id=$id&epNum=$number&type=$type&providerId=${URLEncoder.encode(provider, "UTF-8")}"
+                val answer = JSONObject(app.get(sourceUrl, headers = headers, referer = "$mainUrl/").text)
                 val sources = answer.optJSONArray("sources") ?: JSONArray()
-                val first = sources.optJSONObject(0)?.optString("url").orEmpty()
-                if (first.isBlank()) continue
-                val headers = answer.optJSONObject("headers")
-                callback(newExtractorLink(source = name, name = provider, url = first, type = ExtractorLinkType.M3U8) {
-                    referer = headers?.optString("referer")?.takeIf { it.isNotBlank() } ?: "$streams/"
-                    this.headers = headers?.let { mapOf("Origin" to it.optString("origin"), "Referer" to it.optString("referer")).filterValues { v -> v.isNotBlank() } } ?: emptyMap()
-                })
-                found = true
-            } catch (_: Exception) { }
+                val responseHeaders = answer.optJSONObject("headers")
+                val mediaHeaders = linkedMapOf<String, String>()
+                if (responseHeaders != null) {
+                    val keys = responseHeaders.keys()
+                    while (keys.hasNext()) {
+                        val key = keys.next()
+                        val value = responseHeaders.optString(key)
+                        if (value.isNotBlank()) mediaHeaders[key] = value
+                    }
+                }
+                val mediaReferer = mediaHeaders.entries.firstOrNull { it.key.equals("Referer", true) }?.value
+                    ?: "$mainUrl/"
+                for (i in 0 until sources.length()) {
+                    val source = sources.optJSONObject(i) ?: continue
+                    val url = source.optString("url")
+                    if (url.isBlank()) continue
+                    val sourceType = source.optString("type")
+                    val linkType = if (sourceType.contains("mpegurl", true) || url.contains(".m3u8", true)) {
+                        ExtractorLinkType.M3U8
+                    } else {
+                        ExtractorLinkType.VIDEO
+                    }
+                    val quality = source.optString("quality")
+                    callback(newExtractorLink(
+                        source = name,
+                        name = "$provider ${type.uppercase()} ${quality}".trim(),
+                        url = url,
+                        type = linkType
+                    ) {
+                        referer = mediaReferer
+                        this.headers = mediaHeaders
+                    })
+                    found = true
+                }
+
+                val tracks = answer.optJSONArray("tracks")
+                if (tracks != null) {
+                    for (i in 0 until tracks.length()) {
+                        val track = tracks.optJSONObject(i) ?: continue
+                        val trackUrl = track.optString("url")
+                        val kind = track.optString("kind")
+                        if (trackUrl.isBlank() || (kind.isNotBlank() && kind != "captions" && kind != "subtitles")) continue
+                        if (!seenSubtitles.add(trackUrl)) continue
+                        val label = track.optString("label").ifBlank { track.optString("lang").ifBlank { "Subtitle" } }
+                        subtitleCallback(SubtitleFile(label, trackUrl))
+                    }
+                }
+            } catch (_: Exception) {
+                // Providers fail independently; keep trying the other advertised servers.
+            }
         }
         return found
     }
