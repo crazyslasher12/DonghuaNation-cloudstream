@@ -92,9 +92,30 @@ class DonghuaNationProvider : MainAPI() {
                     .find(rawHref)?.groupValues?.getOrNull(1)
                 if (slug.isNullOrBlank()) continue else "$mainUrl/anime/$slug"
             }
-            val imageTitle = card.selectFirst("img[alt]")?.attr("alt")?.trim().orEmpty()
-            val headingTitle = card.selectFirst("h2, h3, h4, .title, .film-name, .name")?.text()?.trim().orEmpty()
-            val title = cleanTitle(imageTitle.ifBlank { headingTitle.ifBlank { a.cardTitle().ifBlank { a.text().trim() } } })
+            // Homepage links can be image-only: the series name may live on a
+            // sibling element or be absent from the anchor entirely. Try the
+            // surrounding card first, then derive a readable fallback from its URL.
+            val titleCandidates = listOf(
+                card.selectFirst("h2, h3, h4, .title, .film-name, .name")?.text().orEmpty(),
+                card.selectFirst("img[alt]")?.attr("alt").orEmpty(),
+                card.attr("title"),
+                card.attr("aria-label"),
+                a.attr("title"),
+                a.attr("aria-label"),
+                card.text(),
+                a.cardTitle(),
+                a.text()
+            )
+            val slugTitle = Regex("""/watch/([a-z0-9-]+?)-episode-\\d+""", RegexOption.IGNORE_CASE)
+                .find(rawHref)?.groupValues?.getOrNull(1)
+                ?.replace('-', ' ')
+                ?.split(Regex("\\s+"))
+                ?.joinToString(" ") { it.replaceFirstChar { ch -> ch.uppercase() } }
+                .orEmpty()
+            val title = (titleCandidates.asSequence()
+                .map { cleanTitle(it) }
+                .firstOrNull { it.isNotBlank() && it.length <= 140 }
+                ?: cleanTitle(slugTitle))
             if (title.isBlank() || title.length > 140) continue
             val poster = card.imageUrl() ?: a.imageUrl()
             results[href] = newAnimeSearchResponse(title, href) {
