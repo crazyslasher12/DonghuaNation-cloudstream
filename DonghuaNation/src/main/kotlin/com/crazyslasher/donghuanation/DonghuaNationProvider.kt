@@ -391,8 +391,9 @@ class DonghuaNationProvider : MainAPI() {
             }
         }
 
-        if (apiLinksFound) return true
-
+        // Do not stop after the first API mirror. A server config can be stale,
+        // VIP-gated, or return a playlist CloudStream cannot use. Always try the
+        // ordinary iframe/script candidates as independent fallbacks.
         val sources = linkedSetOf<String>()
 
         fun addCandidate(rawValue: String?, baseUrl: String = watchUrl) {
@@ -555,7 +556,7 @@ class DonghuaNationProvider : MainAPI() {
             }
         }
 
-        var found = false
+        var found = apiLinksFound
         for (source in sources) {
             try {
                 val lower = source.lowercase(Locale.ROOT)
