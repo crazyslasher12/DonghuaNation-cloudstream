@@ -125,6 +125,13 @@ jobs:
                       at=jbody.lower().find(term.lower())
                       if at>=0: found.append((term,jbody[max(0,at-300):at+700]))
                   if found: print("JS_MATCHES",jsurl,"HTTP",jcode,found[:12])
+
+              if raw.endswith("watch.DchlfuAn.js"):
+                  for term in ("sidebarRangeNext","sidebarRangePrev","sidebarRangeDropdown","episodeRanges","rangeStart","rangeEnd","/api/","fetch("):
+                      positions=[m.start() for m in re.finditer(re.escape(term),jbody,re.I)]
+                      print("WATCH_JS_TERM",term,"COUNT",len(positions))
+                      for at in positions[:12]:
+                          print("WATCH_JS_CONTEXT",term,jbody[max(0,at-500):at+1300])
           print("SERIES_RANGE_ATTRS",re.findall(r'<[^>]+(?:data-ep|data-range|data-season|data-anime|data-episode)[^>]*>',detail,re.I)[:60])
           for term in ("sidebarRangeCurrent","sidebarRangePrev","sidebarEpGrid","episodeRange","episode_range","episode-range","episode_list","episodeList","api/episodes","api/episode"):
               at=watch.lower().find(term.lower())
