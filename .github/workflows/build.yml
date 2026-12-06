@@ -6,6 +6,10 @@ on:
     paths-ignore:
       - "README.md"
       - "builds/**"
+  pull_request:
+    paths-ignore:
+      - "README.md"
+      - "builds/**"
   workflow_dispatch:
 
 permissions:
@@ -46,6 +50,7 @@ jobs:
           jq -e 'length >= 3' /tmp/cs-build/plugins.json
           ls -la /tmp/cs-build
       - name: Publish builds branch
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
