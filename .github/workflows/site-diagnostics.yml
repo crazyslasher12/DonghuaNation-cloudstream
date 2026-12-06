@@ -109,4 +109,24 @@ jobs:
               h1=re.search(r'<h1[^>]*>(.*?)</h1>',body,re.S|re.I)
               print("EPISODE_PROBE",n,"HTTP",code,"H1",re.sub(r'<[^>]+>',' ',h1.group(1)).strip() if h1 else "NO_H1","BYTES",len(body))
           print("WATCH_RANGE_CONTEXT",watch[max(0,watch.find("001-031")-1200):watch.find("001-031")+1800])
+
+          # Inspect the real JavaScript behind the episode range switcher.
+          for label,page in (("SERIES",detail),("WATCH",watch)):
+              scripts=re.findall(r'<script[^>]+src=["\']([^"\']+\.js(?:\?[^"\']*)?)["\']',page,re.I)
+              print(label+"_SCRIPT_URLS",scripts[:30])
+              for raw in scripts[:20]:
+                  jsurl=urljoin(BASE+"/",html.unescape(raw))
+                  try:
+                      jcode,jbody,_=fetch(jsurl,BASE+"/")
+                  except Exception as e:
+                      print("JS_FETCH_ERROR",jsurl,repr(e)); continue
+                  found=[]
+                  for term in ("sidebarRangeCurrent","sidebarEpGrid","episode-range","episode_range","episodeRange","episode-list","episodeList","episode_id","rangeStart","rangeEnd","api/episodes","api/episode"):
+                      at=jbody.lower().find(term.lower())
+                      if at>=0: found.append((term,jbody[max(0,at-300):at+700]))
+                  if found: print("JS_MATCHES",jsurl,"HTTP",jcode,found[:12])
+          print("SERIES_RANGE_ATTRS",re.findall(r'<[^>]+(?:data-ep|data-range|data-season|data-anime|data-episode)[^>]*>',detail,re.I)[:60])
+          for term in ("sidebarRangeCurrent","sidebarRangePrev","sidebarEpGrid","episodeRange","episode_range","episode-range","episode_list","episodeList","api/episodes","api/episode"):
+              at=watch.lower().find(term.lower())
+              if at>=0: print("WATCH_JS_INLINE_MATCH",term,watch[max(0,at-350):at+850])
           PY
