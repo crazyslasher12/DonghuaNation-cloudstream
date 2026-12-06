@@ -238,20 +238,25 @@ class DonghuaNationProvider : MainAPI() {
         // Current DonghuaNation player flow is API-driven. The server buttons
         // expose data-player-config-url; resolve the config API before generic scraping.
         var apiLinksFound = false
+        // Keep Dailymotion links ahead of the Xianxia/Myplayer links. CloudStream
+        // may choose the last returned link for automatic playback; the Myplayer
+        // master is the most reliable adaptive stream in the reference provider.
+        val dailymotionLinks = mutableListOf<ExtractorLink>()
+        val playerLinks = mutableListOf<ExtractorLink>()
         val serverButtons = doc.select("[data-player-config-url]")
         val visitedPlayers = linkedSetOf<String>()
 
-        suspend fun emitHls(streamUrl: String, label: String, streamReferer: String, headers: Map<String, String>) {
+        suspend fun emitHls(streamUrl: String, label: String, streamReferer: String, headers: Map<String, String>, output: MutableList<ExtractorLink>) {
             val url = absoluteUrl(streamUrl, streamReferer) ?: return
             if (!url.contains(".m3u8", true)) return
-            callback(newExtractorLink(source = name, name = label, url = url, type = ExtractorLinkType.M3U8) {
+            output.add(newExtractorLink(source = name, name = label, url = url, type = ExtractorLinkType.M3U8) {
                 referer = streamReferer
                 this.headers = headers
             })
             apiLinksFound = true
         }
 
-        suspend fun emitPlaylist(masterUrl: String, label: String, streamReferer: String, headers: Map<String, String>) {
+        suspend fun emitPlaylist(masterUrl: String, label: String, streamReferer: String, headers: Map<String, String>, output: MutableList<ExtractorLink>) {
             val master = absoluteUrl(masterUrl, streamReferer) ?: return
             try {
                 val playlist = app.get(master, headers = headers, referer = streamReferer).text
@@ -259,20 +264,20 @@ class DonghuaNationProvider : MainAPI() {
                 val emittedVariants = linkedSetOf<String>()
                 for (i in lines.indices) {
                     if (!lines[i].contains("#EXT-X-STREAM-INF", true)) continue
-                    val resolution = Regex("""RESOLUTION=\\d+x(\\d+)""", RegexOption.IGNORE_CASE)
+                    val resolution = Regex("""RESOLUTION=\d+x(\d+)""", RegexOption.IGNORE_CASE)
                         .find(lines[i])?.groupValues?.getOrNull(1)
                     val variantRaw = lines.getOrNull(i + 1)?.trim().orEmpty()
                     if (variantRaw.isBlank() || variantRaw.startsWith("#")) continue
                     val variant = absoluteUrl(variantRaw, master) ?: continue
                     if (!emittedVariants.add(variant)) continue
                     val quality = resolution?.let { it + "p" } ?: "Variant"
-                    emitHls(variant, "$label · $quality", streamReferer, headers)
+                    emitHls(variant, "$label · $quality", streamReferer, headers, output)
                 }
             } catch (_: Exception) {
                 // Keep the master link if variant discovery is blocked.
             }
             // Put Auto last so it remains the preferred adaptive choice.
-            emitHls(master, "$label · Auto", streamReferer, headers)
+            emitHls(master, "$label · Auto", streamReferer, headers, output)
         }
 
         for (button in serverButtons) {
@@ -296,7 +301,9 @@ class DonghuaNationProvider : MainAPI() {
                         referer = mainUrl
                     )
                     val metadata = org.json.JSONObject(metadataResponse.text)
-                    val metadataCookie = metadataResponse.headers["Set-Cookie"].orEmpty()
+                    val metadataCookie = metadataResponse.headers.entries
+                        .firstOrNull { it.key.equals("Set-Cookie", ignoreCase = true) }
+                        ?.value.orEmpty()
                     val qualities = metadata.optJSONObject("qualities") ?: continue
                     val autoEntries = qualities.optJSONArray("auto")
                     val autoUrl = autoEntries?.optJSONObject(0)?.optString("url").orEmpty()
@@ -339,7 +346,7 @@ class DonghuaNationProvider : MainAPI() {
                     // quality links as well as the adaptive Auto link. Auto is emitted
                     // last and retains the master manifest's audio renditions.
                     if (autoUrl.isNotBlank()) {
-                        emitPlaylist(autoUrl, serverName, streamHeaders["Referer"]!!, streamHeaders)
+                        emitPlaylist(autoUrl, serverName, streamHeaders["Referer"]!!, streamHeaders, dailymotionLinks)
                     }
                     continue
                 }
@@ -413,11 +420,16 @@ class DonghuaNationProvider : MainAPI() {
                     "User-Agent" to "Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36",
                     "Referer" to "https://xianxiaplayer.online/"
                 )
-                emitPlaylist(masterUrl, serverName, "https://xianxiaplayer.online/", playerHeaders)
+                emitPlaylist(masterUrl, serverName, "https://xianxiaplayer.online/", playerHeaders, playerLinks)
             } catch (_: Exception) {
                 // A failed mirror must not block the other server buttons.
             }
         }
+
+        // Return API-backed links in deliberate order: Dailymotion first, then
+        // Myplayer, with Myplayer Auto last when available.
+        dailymotionLinks.forEach(callback)
+        playerLinks.forEach(callback)
 
         // Do not stop after the first API mirror. A server config can be stale,
         // VIP-gated, or return a playlist CloudStream cannot use. Always try the
