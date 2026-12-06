@@ -211,7 +211,7 @@ class DonghuaNationProvider : MainAPI() {
         val serverButtons = doc.select("button[data-player-config-url]")
         val visitedPlayers = linkedSetOf<String>()
 
-        fun emitHls(streamUrl: String, label: String, streamReferer: String, headers: Map<String, String>) {
+        suspend fun emitHls(streamUrl: String, label: String, streamReferer: String, headers: Map<String, String>) {
             val url = absoluteUrl(streamUrl, streamReferer) ?: return
             if (!url.contains(".m3u8", true)) return
             callback(newExtractorLink(source = name, name = label, url = url, type = ExtractorLinkType.M3U8) {
