@@ -301,9 +301,8 @@ class DonghuaNationProvider : MainAPI() {
                         referer = mainUrl
                     )
                     val metadata = org.json.JSONObject(metadataResponse.text)
-                    val metadataCookie = metadataResponse.headers.entries
-                        .firstOrNull { it.key.equals("Set-Cookie", ignoreCase = true) }
-                        ?.value.orEmpty()
+                    val metadataCookie = metadataResponse.headers["Set-Cookie"].orEmpty()
+                        .ifBlank { metadataResponse.headers["set-cookie"].orEmpty() }
                     val qualities = metadata.optJSONObject("qualities") ?: continue
                     val autoEntries = qualities.optJSONArray("auto")
                     val autoUrl = autoEntries?.optJSONObject(0)?.optString("url").orEmpty()
