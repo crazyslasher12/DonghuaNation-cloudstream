@@ -208,7 +208,7 @@ class DonghuaNationProvider : MainAPI() {
         // Current DonghuaNation player flow is API-driven. The server buttons
         // expose data-player-config-url; resolve the config API before generic scraping.
         var apiLinksFound = false
-        val serverButtons = doc.select("button[data-player-config-url]")
+        val serverButtons = doc.select("[data-player-config-url]")
         val visitedPlayers = linkedSetOf<String>()
 
         suspend fun emitHls(streamUrl: String, label: String, streamReferer: String, headers: Map<String, String>) {
@@ -383,8 +383,8 @@ class DonghuaNationProvider : MainAPI() {
         }
 
         // Standard and lazy-loaded player elements, including alternate data attributes.
-        doc.select("iframe, video, source, a[href], button, [role=button], [onclick], [data-src], [data-url], [data-link], [data-embed], [data-iframe], [data-href], [data-server], [data-player]").forEach { el ->
-            listOf("src", "data-src", "data-lazy-src", "data-url", "data-link", "data-embed", "data-iframe", "data-href", "data-server", "data-player", "data-id", "data-index", "data-source", "data-value", "value", "href", "content").forEach { key ->
+        doc.select("iframe, video, source, a[href], button, [role=button], [onclick], [data-src], [data-url], [data-link], [data-embed], [data-iframe], [data-href], [data-server], [data-player], [data-player-config-url]").forEach { el ->
+            listOf("src", "data-src", "data-lazy-src", "data-url", "data-link", "data-embed", "data-iframe", "data-href", "data-server", "data-player", "data-player-config-url", "data-id", "data-index", "data-source", "data-value", "value", "href", "content").forEach { key ->
                 val value = el.absUrl(key).ifBlank { el.attr(key) }
                 if (value.isNotBlank()) addCandidate(value)
             }
