@@ -276,7 +276,7 @@ abstract class AnimeStreamThemePort : HtmlAnimePort() {
     }
     override fun detailTitle(doc: org.jsoup.nodes.Document) = extText(doc, "h1.entry-title")
     override fun detailPoster(doc: org.jsoup.nodes.Document): String? {
-        val img: Element? = doc.selectFirst(".thumbook .thumb img") ?: return super.detailPoster(doc)
+        val img: Element = doc.selectFirst(".thumbook .thumb img") ?: return super.detailPoster(doc)
         val raw = img.attr("data-src").ifBlank { img.attr("src") }
         return raw.takeIf { it.isNotBlank() && !it.startsWith("data:") }?.let { extAbsolute(mainUrl, it) }
             ?: super.detailPoster(doc)
