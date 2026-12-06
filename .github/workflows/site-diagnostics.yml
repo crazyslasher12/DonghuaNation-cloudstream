@@ -1,0 +1,120 @@
+name: DonghuaNation live-site diagnostics
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/site-diagnostics.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  inspect-live-site:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Inspect live homepage, search routes, and episode player markup
+        run: |
+          python3 - <<'PY'
+          from urllib.request import Request, urlopen
+          from urllib.parse import quote
+          from html.parser import HTMLParser
+          import re
+
+          BASE = "https://donghuanation.com"
+
+          class Inspector(HTMLParser):
+              def __init__(self):
+                  super().__init__()
+                  self.stack = []
+                  self.links = []
+                  self.headings = []
+                  self.buttons = []
+                  self.special = []
+                  self.scripts = []
+                  self.in_script = False
+                  self.script_buf = ""
+
+              def handle_starttag(self, tag, attrs):
+                  attrs = dict(attrs)
+                  cls = attrs.get("class", "")
+                  self.stack.append((tag, cls))
+                  if tag == "a" and attrs.get("href"):
+                      self.links.append({"href": attrs["href"], "class": cls, "title": attrs.get("title", ""), "text": ""})
+                  if tag in ("h1", "h2", "h3", "h4"):
+                      self.headings.append({"tag": tag, "text": ""})
+                  if tag in ("button", "iframe", "video", "source", "option", "select"):
+                      self.buttons.append({"tag": tag, "attrs": attrs, "text": ""})
+                  if any(k for k in attrs if any(s in k.lower() for s in ("player", "server", "embed", "video", "stream", "iframe"))):
+                      self.special.append({"tag": tag, "attrs": attrs, "parents": list(self.stack[-5:])})
+                  if tag == "script":
+                      self.in_script = True
+                      self.script_buf = ""
+
+              def handle_endtag(self, tag):
+                  if tag == "script" and self.in_script:
+                      if re.search(r"player|dailymotion|rumble|myplayer|embed|source|video", self.script_buf, re.I):
+                          self.scripts.append(self.script_buf[:2500])
+                      self.in_script = False
+                  for i in range(len(self.stack) - 1, -1, -1):
+                      if self.stack[i][0] == tag:
+                          del self.stack[i:]
+                          break
+
+              def handle_data(self, data):
+                  text = " ".join(data.split())
+                  if not text:
+                      return
+                  if self.in_script:
+                      self.script_buf += data
+                  if self.headings:
+                      self.headings[-1]["text"] += (" " if self.headings[-1]["text"] else "") + text
+                  if self.buttons:
+                      self.buttons[-1]["text"] += (" " if self.buttons[-1]["text"] else "") + text
+                  if self.links:
+                      self.links[-1]["text"] += (" " if self.links[-1]["text"] else "") + text
+
+          def fetch(url):
+              req = Request(url, headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131 Safari/537.36"})
+              with urlopen(req, timeout=30) as response:
+                  body = response.read().decode("utf-8", "replace")
+                  return response.status, response.geturl(), body
+
+          def inspect(label, url):
+              print("\\n===== " + label + " =====")
+              try:
+                  status, final_url, html = fetch(url)
+                  print("HTTP", status, "URL", final_url, "HTML_BYTES", len(html))
+                  p = Inspector()
+                  p.feed(html)
+                  if label == "HOME":
+                      print("HEADINGS", p.headings[:40])
+                      print("ANIME/WATCH LINKS", [x for x in p.links if "/anime/" in x["href"] or "/watch/" in x["href"]][:60])
+                  elif label.startswith("SEARCH"):
+                      print("HEADINGS", p.headings[:12])
+                      print("RESULT LINKS", [x for x in p.links if "/anime/" in x["href"] or "/watch/" in x["href"]][:40])
+                  else:
+                      print("HEADINGS", p.headings[:20])
+                      print("PLAYER/SERVER ATTRIBUTES", p.special[:100])
+                      print("BUTTONS/IFRAMES/OPTIONS", p.buttons[:100])
+                      print("PLAYER SCRIPTS", p.scripts[:15])
+                  for needle in ("data-player-config-url", "dailymotion", "myplayer", "rumble", "Recently Updated", "Top Trending"):
+                      at = html.lower().find(needle.lower())
+                      if at >= 0:
+                          print("HTML_CONTEXT", needle, html[max(0, at-900):at+2200])
+              except Exception as e:
+                  print("FETCH_ERROR", repr(e))
+
+          inspect("HOME", BASE + "/")
+          inspect("WATCH_EP51", BASE + "/watch/beyond-time-s-gaze-episode-51")
+          for label, path in [
+              ("SEARCH_WAY_WORDPRESS", "/page/1/?s=Way"),
+              ("SEARCH_WAY_ROOT", "/?s=Way"),
+              ("SEARCH_WAY_Q", "/search?q=Way"),
+              ("SEARCH_WAY_KEYWORD", "/search?keyword=Way"),
+              ("SEARCH_AGAINST_WORDPRESS", "/page/1/?s=Against"),
+              ("SEARCH_AGAINST_Q", "/search?q=Against"),
+          ]:
+              inspect(label, BASE + path)
+          PY
