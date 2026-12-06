@@ -221,7 +221,7 @@ class DonghuaNationProvider : MainAPI() {
             apiLinksFound = true
         }
 
-        fun emitPlaylist(masterUrl: String, label: String, streamReferer: String, headers: Map<String, String>) {
+        suspend fun emitPlaylist(masterUrl: String, label: String, streamReferer: String, headers: Map<String, String>) {
             val master = absoluteUrl(masterUrl, streamReferer) ?: return
             emitHls(master, "$label · Auto", streamReferer, headers)
             try {
@@ -257,12 +257,13 @@ class DonghuaNationProvider : MainAPI() {
                     val playerId = config.optString("player_id").ifBlank { "x1j18a" }
                     if (!visitedPlayers.add("dm:$videoId")) continue
                     val metadataUrl = "https://www.dailymotion.com/player/metadata/video/$videoId"
-                    val metadataText = app.get(
+                    val metadataResponse = app.get(
                         metadataUrl,
                         headers = mapOf("User-Agent" to "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36"),
                         referer = mainUrl
-                    ).text
-                    val metadata = org.json.JSONObject(metadataText)
+                    )
+                    val metadata = org.json.JSONObject(metadataResponse.text)
+                    val metadataCookie = metadataResponse.headers["Set-Cookie"].orEmpty()
                     val qualities = metadata.optJSONObject("qualities") ?: continue
                     val autoEntries = qualities.optJSONArray("auto")
                     val autoUrl = autoEntries?.optJSONObject(0)?.optString("url").orEmpty()
@@ -270,8 +271,10 @@ class DonghuaNationProvider : MainAPI() {
                         "User-Agent" to "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36",
                         "Referer" to "https://geo.dailymotion.com/player/$playerId.html?video=$videoId"
                     )
-                    val visitor = Regex("""[?&]dmV1st=([A-Za-z0-9]+)""")
-                        .find(autoUrl)?.groupValues?.getOrNull(1)
+                    val visitor = Regex("""(?:^|[,;])\s*v1st=([^;,\s]+)""")
+                        .find(metadataCookie)?.groupValues?.getOrNull(1)
+                        ?: Regex("""[?&]dmV1st=([A-Za-z0-9]+)""")
+                            .find(autoUrl)?.groupValues?.getOrNull(1)
                     if (!visitor.isNullOrBlank()) streamHeaders["Cookie"] = "v1st=$visitor"
 
                     val subtitles = metadata.optJSONObject("subtitles")?.optJSONObject("data")
