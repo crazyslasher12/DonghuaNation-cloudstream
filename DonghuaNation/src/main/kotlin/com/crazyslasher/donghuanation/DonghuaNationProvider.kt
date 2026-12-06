@@ -207,7 +207,7 @@ class DonghuaNationProvider : MainAPI() {
         val doc = Jsoup.parse(html, watchUrl)
         val sources = linkedSetOf<String>()
 
-        fun addCandidate(rawValue: String?) {
+        fun addCandidate(rawValue: String?, baseUrl: String = watchUrl) {
             if (rawValue.isNullOrBlank()) return
             var value = rawValue.trim().trim('"', '\'')
                 .replace("\\/", "/")
@@ -215,7 +215,7 @@ class DonghuaNationProvider : MainAPI() {
                 .replace("\\u0026", "&")
                 .replace("\\u003d", "=")
                 .replace("\\u002f", "/")
-            value = absoluteUrl(value, watchUrl) ?: return
+            value = absoluteUrl(value, baseUrl) ?: return
             value = value.trimEnd('.', ',', ';', ')', ']', '}')
             if ((value.startsWith("http://") || value.startsWith("https://")) &&
                 !value.contains("javascript:", true) && !value.startsWith("data:")) {
@@ -256,6 +256,54 @@ class DonghuaNationProvider : MainAPI() {
             }
         }
 
+        // Some providers expose a same-site embed page before the actual player.
+        // Follow one same-site level, as common CloudStream providers do, then
+        // send external hosts to the registered extractor implementations.
+        fun isSameSite(url: String): Boolean {
+            val root = mainUrl.trimEnd('/')
+            val wwwRoot = root.replace("://", "://www.")
+            return url.equals(root, true) || url.startsWith("$root/", true) ||
+                url.equals(wwwRoot, true) || url.startsWith("$wwwRoot/", true)
+        }
+        val sameSitePages = sources.filter { candidate ->
+            isSameSite(candidate) &&
+                !candidate.equals(mainUrl, true) &&
+                !candidate.contains("/watch/", true) &&
+                !candidate.contains("/anime/", true) &&
+                !candidate.contains("/search", true)
+        }.toList()
+        for (embedPage in sameSitePages) {
+            if (embedPage == watchUrl) continue
+            try {
+                val nestedHtml = app.get(embedPage, referer = watchUrl).text
+                val nestedDoc = Jsoup.parse(nestedHtml, embedPage)
+                nestedDoc.select("iframe, video, source, a[href], [data-src], [data-url], [data-link], [data-embed], [data-iframe], [data-href]").forEach { nestedEl ->
+                    listOf("src", "data-src", "data-lazy-src", "data-url", "data-link", "data-embed", "data-iframe", "data-href", "href", "content").forEach { key ->
+                        val nestedValue = nestedEl.absUrl(key).ifBlank { nestedEl.attr(key) }
+                        if (nestedValue.isNotBlank()) addCandidate(nestedValue, embedPage)
+                    }
+                    val onclick = nestedEl.attr("onclick")
+                    if (onclick.isNotBlank()) {
+                        Regex("""https?://[^\s"'<>]+""").findAll(onclick).forEach { addCandidate(it.value, embedPage) }
+                    }
+                }
+                nestedDoc.select("script:not([src]), iframe[srcdoc]").forEach { nestedScript ->
+                    val scriptText = if (nestedScript.tagName() == "iframe") nestedScript.attr("srcdoc")
+                        else nestedScript.data().ifBlank { nestedScript.html() }
+                    val normalizedScript = scriptText.replace("\\/", "/")
+                        .replace("\\u002F", "/", true)
+                        .replace("\\u003A", ":", true)
+                        .replace("&amp;", "&")
+                    Regex("""https?://[^\s"'<>\\]+""").findAll(normalizedScript)
+                        .forEach { addCandidate(it.value, embedPage) }
+                    Regex("""["']((?:\.\.?/|/)[^"'<>\s]+)["']""").findAll(normalizedScript)
+                        .forEach { match -> addCandidate(match.groupValues[1], embedPage) }
+                }
+            } catch (_: Exception) {
+                // A dead or protected mirror must not prevent other servers from loading.
+            }
+        }
+
         // Decode URL-encoded embed addresses once, without altering normal URLs.
         sources.toList().forEach { candidate ->
             if (candidate.contains("%3A%2F%2F", true)) {
@@ -278,7 +326,9 @@ class DonghuaNationProvider : MainAPI() {
                         referer = watchUrl
                     })
                     found = true
-                } else if (loadExtractor(source, subtitleCallback, callback)) {
+                } else if (
+                    !isSameSite(source) && loadExtractor(source, subtitleCallback, callback)
+                ) {
                     found = true
                 }
             } catch (_: Exception) {
