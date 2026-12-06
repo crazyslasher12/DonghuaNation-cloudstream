@@ -246,38 +246,78 @@ class DonghuaNationProvider : MainAPI() {
         val serverButtons = doc.select("[data-player-config-url]")
         val visitedPlayers = linkedSetOf<String>()
 
-        suspend fun emitHls(streamUrl: String, label: String, streamReferer: String, headers: Map<String, String>, output: MutableList<ExtractorLink>) {
+        suspend fun emitHls(
+            streamUrl: String,
+            label: String,
+            streamReferer: String,
+            headers: Map<String, String>,
+            output: MutableList<ExtractorLink>,
+            audioTracks: List<AudioFile> = emptyList()
+        ) {
             val url = absoluteUrl(streamUrl, streamReferer) ?: return
             if (!url.contains(".m3u8", true)) return
             output.add(newExtractorLink(source = name, name = label, url = url, type = ExtractorLinkType.M3U8) {
                 referer = streamReferer
                 this.headers = headers
+                this.audioTracks = audioTracks
             })
             apiLinksFound = true
         }
 
         suspend fun emitPlaylist(masterUrl: String, label: String, streamReferer: String, headers: Map<String, String>, output: MutableList<ExtractorLink>) {
             val master = absoluteUrl(masterUrl, streamReferer) ?: return
+            var bestVariant: String? = null
+            var bestHeight = -1
+            var audioTracks: List<AudioFile> = emptyList()
             try {
                 val playlist = app.get(master, headers = headers, referer = streamReferer).text
+
+                // Some server manifests put audio in separate EXT-X-MEDIA playlists.
+                // If we hand CloudStream only a video variant, its video plays silently.
+                // Parse those renditions and attach them as explicit audio tracks.
+                val discoveredAudio = mutableListOf<AudioFile>()
+                for (mediaLine in playlist.lines()) {
+                    if (!mediaLine.startsWith("#EXT-X-MEDIA:", true)) continue
+                    val attributes = mediaLine.substringAfter(':')
+                    if (!Regex("""(?:^|,)TYPE=AUDIO(?:,|$)""", RegexOption.IGNORE_CASE).containsMatchIn(attributes)) continue
+                    val rawAudioUrl = Regex("""(?:^|,)URI="([^"]+)"""", RegexOption.IGNORE_CASE)
+                        .find(attributes)?.groupValues?.getOrNull(1) ?: continue
+                    val audioUrl = absoluteUrl(rawAudioUrl, master) ?: continue
+                    discoveredAudio.add(newAudioFile(audioUrl) {
+                        this.headers = headers
+                    })
+                }
+                audioTracks = discoveredAudio
+
                 val lines = playlist.lines()
                 val emittedVariants = linkedSetOf<String>()
                 for (i in lines.indices) {
                     if (!lines[i].contains("#EXT-X-STREAM-INF", true)) continue
                     val resolution = Regex("""RESOLUTION=\d+x(\d+)""", RegexOption.IGNORE_CASE)
-                        .find(lines[i])?.groupValues?.getOrNull(1)
+                        .find(lines[i])?.groupValues?.getOrNull(1)?.toIntOrNull()
                     val variantRaw = lines.getOrNull(i + 1)?.trim().orEmpty()
                     if (variantRaw.isBlank() || variantRaw.startsWith("#")) continue
                     val variant = absoluteUrl(variantRaw, master) ?: continue
                     if (!emittedVariants.add(variant)) continue
-                    val quality = resolution?.let { it + "p" } ?: "Variant"
-                    emitHls(variant, "$label · $quality", streamReferer, headers, output)
+                    val quality = resolution?.let { it.toString() + "p" } ?: "Variant"
+                    emitHls(variant, "$label · $quality", streamReferer, headers, output, audioTracks)
+                    if (resolution != null && resolution > bestHeight) {
+                        bestHeight = resolution
+                        bestVariant = variant
+                    }
                 }
             } catch (_: Exception) {
                 // Keep the master link if variant discovery is blocked.
             }
-            // Put Auto last so it remains the preferred adaptive choice.
-            emitHls(master, "$label · Auto", streamReferer, headers, output)
+
+            // Keep the original adaptive master available as a separate choice.
+            emitHls(master, "$label · Adaptive", streamReferer, headers, output, audioTracks)
+
+            // CloudStream's Auto entry is more reliable when the host's master
+            // playlist has external audio groups: use its highest listed video
+            // rendition and attach the matching audio playlist explicitly.
+            // This is a best-quality fallback rather than bitrate adaptation.
+            emitHls(bestVariant ?: master, "$label · Auto", streamReferer, headers, output, audioTracks)
         }
 
         for (button in serverButtons) {
