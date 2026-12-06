@@ -259,11 +259,13 @@ class DonghuaNationProvider : MainAPI() {
         // Some providers expose a same-site embed page before the actual player.
         // Follow one same-site level, as common CloudStream providers do, then
         // send external hosts to the registered extractor implementations.
-        val sameSitePages = sources.filter { candidate ->
-            candidate.equals(mainUrl, true) ||
-                candidate.startsWith(mainUrl.trimEnd('/') + "/", true) ||
-                candidate.startsWith(mainUrl.replace("https://", "https://www."), true)
-        }.toList()
+        fun isSameSite(url: String): Boolean {
+            val root = mainUrl.trimEnd('/')
+            val wwwRoot = root.replace("://", "://www.")
+            return url.equals(root, true) || url.startsWith("$root/", true) ||
+                url.equals(wwwRoot, true) || url.startsWith("$wwwRoot/", true)
+        }
+        val sameSitePages = sources.filter { isSameSite(it) }.toList()
         for (embedPage in sameSitePages) {
             if (embedPage == watchUrl) continue
             try {
@@ -276,7 +278,7 @@ class DonghuaNationProvider : MainAPI() {
                     }
                     val onclick = nestedEl.attr("onclick")
                     if (onclick.isNotBlank()) {
-                        Regex("""https?://[^\\s"'<>]+""").findAll(onclick).forEach { addCandidate(it.value, embedPage) }
+                        Regex("""https?://[^\s"'<>]+""").findAll(onclick).forEach { addCandidate(it.value, embedPage) }
                     }
                 }
                 nestedDoc.select("script:not([src]), iframe[srcdoc]").forEach { nestedScript ->
@@ -286,9 +288,9 @@ class DonghuaNationProvider : MainAPI() {
                         .replace("\\u002F", "/", true)
                         .replace("\\u003A", ":", true)
                         .replace("&amp;", "&")
-                    Regex("""https?://[^\\s"'<>\\]+""").findAll(normalizedScript)
+                    Regex("""https?://[^\s"'<>\\]+""").findAll(normalizedScript)
                         .forEach { addCandidate(it.value, embedPage) }
-                    Regex("""["']((?:\\.\\.?/|/)[^"'<>\\s]+)["']""").findAll(normalizedScript)
+                    Regex("""["']((?:\.\.?/|/)[^"'<>\s]+)["']""").findAll(normalizedScript)
                         .forEach { match -> addCandidate(match.groupValues[1], embedPage) }
                 }
             } catch (_: Exception) {
@@ -319,10 +321,7 @@ class DonghuaNationProvider : MainAPI() {
                     })
                     found = true
                 } else if (
-                    !source.equals(mainUrl, true) &&
-                    !source.startsWith(mainUrl.trimEnd('/') + "/", true) &&
-                    !source.startsWith(mainUrl.replace("https://", "https://www."), true) &&
-                    loadExtractor(source, subtitleCallback, callback)
+                    !isSameSite(source) && loadExtractor(source, subtitleCallback, callback)
                 ) {
                     found = true
                 }
