@@ -287,30 +287,25 @@ class DonghuaNationProvider : MainAPI() {
         // Current DonghuaNation player flow is API-driven. The server buttons
         // expose data-player-config-url; resolve the config API before generic scraping.
         var apiLinksFound = false
-        // Keep Dailymotion links ahead of the Xianxia/Myplayer links. CloudStream
-        // may choose the last returned link for automatic playback; the Myplayer
-        // master is the most reliable adaptive stream in the reference provider.
-        val dailymotionLinks = mutableListOf<ExtractorLink>()
-        val playerLinks = mutableListOf<ExtractorLink>()
         val serverButtons = doc.select("[data-player-config-url]")
         val visitedPlayers = linkedSetOf<String>()
 
-        suspend fun emitHls(streamUrl: String, label: String, streamReferer: String, headers: Map<String, String>, output: MutableList<ExtractorLink>) {
+        suspend fun emitHls(streamUrl: String, label: String, streamReferer: String, headers: Map<String, String>) {
             val url = absoluteUrl(streamUrl, streamReferer) ?: return
             if (!url.contains(".m3u8", true)) return
-            output.add(newExtractorLink(source = name, name = label, url = url, type = ExtractorLinkType.M3U8) {
+            callback(newExtractorLink(source = name, name = label, url = url, type = ExtractorLinkType.M3U8) {
                 referer = streamReferer
                 this.headers = headers
             })
             apiLinksFound = true
         }
 
-        suspend fun emitPlaylist(masterUrl: String, label: String, streamReferer: String, headers: Map<String, String>, output: MutableList<ExtractorLink>) {
+        suspend fun emitPlaylist(masterUrl: String, label: String, streamReferer: String, headers: Map<String, String>) {
             val master = absoluteUrl(masterUrl, streamReferer) ?: return
+            emitHls(master, "$label · Auto", streamReferer, headers)
             try {
                 val playlist = app.get(master, headers = headers, referer = streamReferer).text
                 val lines = playlist.lines()
-                val emittedVariants = linkedSetOf<String>()
                 for (i in lines.indices) {
                     if (!lines[i].contains("#EXT-X-STREAM-INF", true)) continue
                     val resolution = Regex("""RESOLUTION=\d+x(\d+)""", RegexOption.IGNORE_CASE)
@@ -318,15 +313,12 @@ class DonghuaNationProvider : MainAPI() {
                     val variantRaw = lines.getOrNull(i + 1)?.trim().orEmpty()
                     if (variantRaw.isBlank() || variantRaw.startsWith("#")) continue
                     val variant = absoluteUrl(variantRaw, master) ?: continue
-                    if (!emittedVariants.add(variant)) continue
                     val quality = resolution?.let { it + "p" } ?: "Variant"
-                    emitHls(variant, "$label · $quality", streamReferer, headers, output)
+                    emitHls(variant, "$label · $quality", streamReferer, headers)
                 }
             } catch (_: Exception) {
                 // Keep the master link if variant discovery is blocked.
             }
-            // Put Auto last so it remains the preferred adaptive choice.
-            emitHls(master, "$label · Auto", streamReferer, headers, output)
         }
 
         for (button in serverButtons) {
@@ -335,44 +327,70 @@ class DonghuaNationProvider : MainAPI() {
             val serverName = button.text().trim().ifBlank { "DonghuaNation Server" }
             try {
                 val configUrl = absoluteUrl(configPath, watchUrl) ?: continue
-                val configText = app.get(configUrl, referer = mainUrl).text
+                val configText = app.get(configUrl, referer = watchUrl).text
                 val config = org.json.JSONObject(configText)
 
                 if (config.optString("provider") == "dailymotion") {
-                    val videoId = config.optString("video_id").trim()
+                    val videoId = config.optString("video_id")
                     if (videoId.isBlank()) continue
+                    val playerId = config.optString("player_id").ifBlank { "x1j18a" }
+                    if (!visitedPlayers.add("dm:$videoId")) continue
+                    val metadataUrl = "https://www.dailymotion.com/player/metadata/video/$videoId"
+                    val metadataResponse = app.get(
+                        metadataUrl,
+                        headers = mapOf("User-Agent" to "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36"),
+                        referer = mainUrl
+                    )
+                    val metadata = org.json.JSONObject(metadataResponse.text)
+                    val metadataCookie = metadataResponse.headers["Set-Cookie"].orEmpty()
+                    val qualities = metadata.optJSONObject("qualities") ?: continue
+                    val autoEntries = qualities.optJSONArray("auto")
+                    val autoUrl = autoEntries?.optJSONObject(0)?.optString("url").orEmpty()
+                    val metadataId = metadata.optString("id").ifBlank { videoId }
+                    val streamHeaders = linkedMapOf(
+                        "User-Agent" to "Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36",
+                        "Referer" to "https://geo.dailymotion.com/player/$playerId.html?video=$metadataId"
+                    )
+                    val cookiePairs = linkedMapOf<String, String>()
+                    val cookieMatches = Regex("""(?:^|[,;])\s*([A-Za-z0-9_]+)=([^;,\s]+)""").findAll(metadataCookie)
+                    for (match in cookieMatches) {
+                        val cookieName = match.groupValues[1]
+                        if (cookieName == "v1st" || cookieName == "dmvk" || cookieName == "ts") {
+                            cookiePairs[cookieName] = match.groupValues[2]
+                        }
+                    }
+                    if (!cookiePairs.containsKey("v1st")) {
+                        val visitor = Regex("""[?&]dmV1st=([A-Za-z0-9]+)""")
+                            .find(autoUrl)?.groupValues?.getOrNull(1)
+                        if (!visitor.isNullOrBlank()) cookiePairs["v1st"] = visitor
+                    }
+                    if (cookiePairs.isNotEmpty()) {
+                        streamHeaders["Cookie"] = cookiePairs.entries.joinToString("; ") { it.key + "=" + it.value }
+                    }
 
-                    // Delegate Dailymotion to CloudStream's built-in extractor.
-                    // This matches the playback path used by working providers.
-                    val dailymotionUrl = "https://www.dailymotion.com/video/$videoId"
-                    if (loadExtractor(dailymotionUrl, referer = watchUrl, subtitleCallback, callback)) {
-                        apiLinksFound = true
+                    val subtitles = metadata.optJSONObject("subtitles")?.optJSONObject("data")
+                    if (subtitles != null) {
+                        val keys = subtitles.keys()
+                        while (keys.hasNext()) {
+                            val key = keys.next()
+                            val entry = subtitles.optJSONObject(key) ?: continue
+                            val urls = entry.optJSONArray("urls") ?: continue
+                            val subtitleUrl = urls.optString(0)
+                            if (subtitleUrl.isNotBlank()) {
+                                subtitleCallback(SubtitleFile(entry.optString("label").ifBlank { key }, subtitleUrl))
+                            }
+                        }
+                    }
+                    // Keep Dailymotion's signed HLS master as one adaptive link.
+                    // Child quality playlists may be video-only; the master preserves
+                    // its AUDIO renditions so ExoPlayer can pair audio and video.
+                    if (autoUrl.isNotBlank()) {
+                        emitHls(autoUrl, "$serverName · Auto", streamHeaders["Referer"]!!, streamHeaders)
                     }
                     continue
                 }
 
-                // Player configs have used several field names across site revisions.
-                // Prefer the canonical embed_url, then accept common iframe/source aliases.
-                var embedUrl = listOf("embed_url", "iframe_url", "player_url", "url", "src", "embed", "link")
-                    .firstNotNullOfOrNull { key ->
-                        config.optString(key).trim().takeIf { it.startsWith("http", true) || it.startsWith("/") }
-                    }.orEmpty()
-                if (embedUrl.isBlank()) {
-                    // Some revisions wrap the actual URL one level inside a nested object.
-                    val nestedKeys = config.keys()
-                    while (nestedKeys.hasNext() && embedUrl.isBlank()) {
-                        val value = config.opt(nestedKeys.next())
-                        if (value is org.json.JSONObject) {
-                            for (key in listOf("url", "src", "embed_url", "iframe_url", "player_url")) {
-                                val candidate = value.optString(key).trim()
-                                if (candidate.startsWith("http", true) || candidate.startsWith("/")) {
-                                    embedUrl = candidate
-                                    break
-                                }
-                            }
-                        }
-                    }
-                }
+                var embedUrl = config.optString("embed_url")
                 if (embedUrl.isBlank()) continue
                 if (embedUrl.contains("/stream/embed/")) {
                     val encoded = embedUrl.substringAfterLast('/').substringBefore('?')
@@ -390,7 +408,7 @@ class DonghuaNationProvider : MainAPI() {
                 }
                 if (!visitedPlayers.add(embedUrl)) continue
 
-                val embedHtml = app.get(embedUrl, referer = mainUrl).text
+                val embedHtml = app.get(embedUrl, referer = watchUrl).text
                 val configEndpoint = Regex(
                     """https://xianxiaplayer\.online/api/v1/embed/[A-Za-z0-9-]+/config\?token=[^"'<>\s]+"""
                 ).find(embedHtml)?.value ?: continue
@@ -420,20 +438,14 @@ class DonghuaNationProvider : MainAPI() {
                     "User-Agent" to "Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36",
                     "Referer" to "https://xianxiaplayer.online/"
                 )
-                emitPlaylist(masterUrl, serverName, "https://xianxiaplayer.online/", playerHeaders, playerLinks)
+                emitPlaylist(masterUrl, serverName, embedUrl, playerHeaders)
             } catch (_: Exception) {
                 // A failed mirror must not block the other server buttons.
             }
         }
 
-        // Return API-backed links in deliberate order: Dailymotion first, then
-        // Myplayer, with Myplayer Auto last when available.
-        dailymotionLinks.forEach(callback)
-        playerLinks.forEach(callback)
+        if (apiLinksFound) return true
 
-        // Do not stop after the first API mirror. A server config can be stale,
-        // VIP-gated, or return a playlist CloudStream cannot use. Always try the
-        // ordinary iframe/script candidates as independent fallbacks.
         val sources = linkedSetOf<String>()
 
         fun addCandidate(rawValue: String?, baseUrl: String = watchUrl) {
@@ -596,7 +608,7 @@ class DonghuaNationProvider : MainAPI() {
             }
         }
 
-        var found = apiLinksFound
+        var found = false
         for (source in sources) {
             try {
                 val lower = source.lowercase(Locale.ROOT)
