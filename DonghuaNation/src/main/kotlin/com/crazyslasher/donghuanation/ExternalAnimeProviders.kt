@@ -130,7 +130,7 @@ abstract class HtmlAnimePort : MainAPI() {
 class AnimeGGPort : HtmlAnimePort() {
     override var mainUrl = "https://www.animegg.org"
     override var name = "AnimeGG"
-    override fun searchUrl(query: String) = "$mainUrl/search?q=${URLEncoder.encode(query, "UTF-8")}"
+    override fun searchUrl(query: String) = "$mainUrl/search/?q=${URLEncoder.encode(query, "UTF-8")}"
     override fun mainUrlFor(request: MainPageRequest, page: Int): String {
         val size = if (request.name.contains("Recently", true)) 10 else 25
         val offset = (page - 1).coerceAtLeast(0) * size
