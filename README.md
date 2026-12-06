@@ -21,6 +21,8 @@ The five additional anime providers are existing CloudStream packages maintained
 
 ## Native CloudStream ports
 
+All seven native sources are bundled inside the single **DonghuaNation** plugin package. After adding this repository in CloudStream, install or update **DonghuaNation** once; the sources then appear as separate providers in the Extensions list.
+
 The following sources now have native Kotlin/CloudStream provider implementations in this repository:
 
 - **AnimeGG** — English subbed and dubbed catalogue; direct MP4 player resolution.
