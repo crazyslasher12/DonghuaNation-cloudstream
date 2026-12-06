@@ -224,8 +224,8 @@ class DonghuaNationProvider : MainAPI() {
         }
 
         // Standard and lazy-loaded player elements, including alternate data attributes.
-        doc.select("iframe, video, source, a[href], [data-src], [data-url], [data-link], [data-embed], [data-iframe], [data-href]").forEach { el ->
-            listOf("src", "data-src", "data-lazy-src", "data-url", "data-link", "data-embed", "data-iframe", "data-href", "href", "content").forEach { key ->
+        doc.select("iframe, video, source, a[href], button, [role=button], [onclick], [data-src], [data-url], [data-link], [data-embed], [data-iframe], [data-href], [data-server], [data-player]").forEach { el ->
+            listOf("src", "data-src", "data-lazy-src", "data-url", "data-link", "data-embed", "data-iframe", "data-href", "data-server", "data-player", "data-id", "data-index", "data-source", "data-value", "value", "href", "content").forEach { key ->
                 val value = el.absUrl(key).ifBlank { el.attr(key) }
                 if (value.isNotBlank()) addCandidate(value)
             }
@@ -238,11 +238,11 @@ class DonghuaNationProvider : MainAPI() {
         // Decode those values before searching for iframe/video URLs; scanning the
         // raw option value alone only sees opaque Base64 and returns no links.
         val serverOptions = doc.select(
-            ".mobius option, option[data-index], select option[value], [data-server][data-src], [data-server][data-url]"
+            ".mobius option, option[data-index], select option[value], [data-server], [data-player], [data-index], [data-source], [data-embed-id]"
         )
         for (option in serverOptions) {
             val encoded = listOf(
-                "value", "data-src", "data-url", "data-link", "data-embed", "data-content"
+                "value", "data-src", "data-url", "data-link", "data-embed", "data-content", "data-server", "data-player", "data-index", "data-id", "data-source", "data-embed-id"
             ).firstNotNullOfOrNull { key ->
                 option.attr(key).trim().takeIf { it.isNotBlank() }
             } ?: continue
