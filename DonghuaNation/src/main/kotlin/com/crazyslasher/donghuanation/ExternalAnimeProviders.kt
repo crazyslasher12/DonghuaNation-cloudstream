@@ -155,6 +155,18 @@ class AnimeGGPort : HtmlAnimePort() {
                 addDubStatus(dubExist = true, subExist = true)
             }
         }
+        // The current site exposes series cards as ordinary /series/ anchors on its home,
+        // releases and popular pages; keep this fallback in addition to legacy card selectors.
+        for (a in doc.select("a[href*='/series/']")) {
+            val href = a.attr("abs:href").ifBlank { extAbsolute(mainUrl, a.attr("href")) }
+            val image = a.selectFirst("img")
+            val title = a.attr("title").ifBlank { image?.attr("alt").orEmpty() }
+                .ifBlank { a.text().trim() }.ifBlank { a.parent()?.text()?.trim().orEmpty() }
+            if (href.contains("/series/") && title.isNotBlank()) out[href] = newAnimeSearchResponse(title, href) {
+                posterUrl = extPoster(a, mainUrl) ?: extPoster(a.parent(), mainUrl)
+                addDubStatus(dubExist = true, subExist = true)
+            }
+        }
         return out.values.toList()
     }
     override fun detailTitle(doc: org.jsoup.nodes.Document) = extText(doc, ".media-body h1")
