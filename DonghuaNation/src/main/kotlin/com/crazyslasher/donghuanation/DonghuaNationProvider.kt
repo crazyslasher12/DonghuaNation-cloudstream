@@ -265,7 +265,13 @@ class DonghuaNationProvider : MainAPI() {
             return url.equals(root, true) || url.startsWith("$root/", true) ||
                 url.equals(wwwRoot, true) || url.startsWith("$wwwRoot/", true)
         }
-        val sameSitePages = sources.filter { isSameSite(it) }.toList()
+        val sameSitePages = sources.filter { candidate ->
+            isSameSite(candidate) &&
+                !candidate.equals(mainUrl, true) &&
+                !candidate.contains("/watch/", true) &&
+                !candidate.contains("/anime/", true) &&
+                !candidate.contains("/search", true)
+        }.toList()
         for (embedPage in sameSitePages) {
             if (embedPage == watchUrl) continue
             try {
