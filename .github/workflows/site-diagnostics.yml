@@ -29,7 +29,7 @@ jobs:
           def fetch(url, referer=BASE + "/"):
               req=Request(url,headers={"User-Agent":UA,"Referer":referer,"Accept":"*/*"})
               try:
-                  with urlopen(req,timeout=25) as r:
+                  with urlopen(req,timeout=8) as r:
                       return r.status,r.read().decode("utf-8","replace"),dict(r.headers)
               except HTTPError as e:
                   return e.code,e.read().decode("utf-8","replace"),dict(e.headers)
@@ -111,10 +111,10 @@ jobs:
           print("WATCH_RANGE_CONTEXT",watch[max(0,watch.find("001-031")-1200):watch.find("001-031")+1800])
 
           # Inspect the real JavaScript behind the episode range switcher.
-          for label,page in (("SERIES",detail),("WATCH",watch)):
+          for label,page in (("WATCH",watch),):
               scripts=re.findall(r'<script[^>]+src=["\']([^"\']+\.js(?:\?[^"\']*)?)["\']',page,re.I)
               print(label+"_SCRIPT_URLS",scripts[:30])
-              for raw in scripts[:20]:
+              for raw in [x for x in scripts if "watch." in x][:1]:
                   jsurl=urljoin(BASE+"/",html.unescape(raw))
                   try:
                       jcode,jbody,_=fetch(jsurl,BASE+"/")
