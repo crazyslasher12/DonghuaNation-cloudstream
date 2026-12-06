@@ -1,0 +1,501 @@
+package com.crazyslasher.donghuanation
+
+import com.lagradost.cloudstream3.*
+import com.lagradost.cloudstream3.utils.*
+import org.jsoup.Jsoup
+import org.jsoup.nodes.Element
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.URI
+import java.net.URLEncoder
+
+private fun extAbsolute(base: String, raw: String): String {
+    return try { URI(base).resolve(raw.trim()).toString() } catch (_: Exception) { raw }
+}
+
+private fun extText(el: Element?, selector: String): String =
+    el?.selectFirst(selector)?.text()?.replace(Regex("\\s+"), " ")?.trim().orEmpty()
+
+private fun extPoster(el: Element?, base: String): String? {
+    val img = el?.selectFirst("img") ?: return null
+    val raw = listOf("data-src", "data-lazy-src", "data-original", "src")
+        .firstNotNullOfOrNull { img.attr(it).takeIf { v -> v.isNotBlank() && !v.startsWith("data:") } }
+        ?: return null
+    return extAbsolute(base, raw)
+}
+
+private fun extNumber(text: String, fallback: Int): Int =
+    Regex("""(?:episode|ep)[^0-9]*([0-9]+)""", RegexOption.IGNORE_CASE)
+        .find(text)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: fallback
+
+/**
+ * Shared HTML provider contract for the four server-rendered sites. Each adapter supplies its own
+ * stable selectors and URL shapes; no source is represented by a metadata-only placeholder.
+ */
+private abstract class HtmlAnimePort : MainAPI() {
+    abstract override var mainUrl: String
+    abstract override var name: String
+    override var lang = "en"
+    override val hasMainPage = true
+    override val hasQuickSearch = true
+    override val supportedTypes = setOf(TvType.Anime, TvType.OVA, TvType.Movie)
+    override val mainPage = listOf(
+        MainPageData("Recently Updated", "/", false),
+        MainPageData("Popular", "/anime/", false)
+    )
+
+    abstract fun cards(doc: org.jsoup.nodes.Document): List<SearchResponse>
+    abstract fun detailTitle(doc: org.jsoup.nodes.Document): String
+    abstract fun episodeElements(doc: org.jsoup.nodes.Document): List<Element>
+    open fun episodeHref(el: Element): String = el.attr("abs:href").ifBlank { extAbsolute(mainUrl, el.attr("href")) }
+    open fun episodeLabel(el: Element, index: Int): String = el.text().trim().ifBlank { "Episode ${index + 1}" }
+    open fun detailPoster(doc: org.jsoup.nodes.Document): String? =
+        doc.selectFirst("meta[property=og:image]")?.attr("content")?.takeIf { it.isNotBlank() }?.let { extAbsolute(mainUrl, it) }
+    open fun detailDescription(doc: org.jsoup.nodes.Document): String? =
+        doc.selectFirst("meta[name=description]")?.attr("content")?.trim()?.takeIf { it.isNotBlank() }
+    open fun searchUrl(query: String): String = "$mainUrl/?s=${URLEncoder.encode(query, "UTF-8")}"
+    open fun mainUrlFor(request: MainPageRequest, page: Int): String {
+        val base = extAbsolute(mainUrl, request.data)
+        return if (page <= 1) base else base.trimEnd('/') + "/page/$page/"
+    }
+    open suspend fun extractEpisode(url: String, subtitleCallback: (SubtitleFile) -> Unit, callback: (ExtractorLink) -> Unit): Boolean {
+        val response = app.get(url, referer = mainUrl)
+        val doc = Jsoup.parse(response.text, url)
+        var found = false
+        for (frame in doc.select("iframe[src], video source[src], video[src], source[src]")) {
+            val src = frame.attr("abs:src").ifBlank { extAbsolute(url, frame.attr("src")) }
+            if (src.startsWith("http")) {
+                if (Regex("""\\.(m3u8|mp4|mpd)(?:$|[?#])""", RegexOption.IGNORE_CASE).containsMatchIn(src)) {
+                    val type = when {
+                        src.contains(".m3u8", true) -> ExtractorLinkType.M3U8
+                        src.contains(".mpd", true) -> ExtractorLinkType.DASH
+                        else -> ExtractorLinkType.VIDEO
+                    }
+                    callback(newExtractorLink(source = name, name = name, url = src, type = type) { referer = url })
+                    found = true
+                } else if (loadExtractor(src, referer = url, subtitleCallback, callback)) found = true
+            }
+        }
+        for (script in doc.select("script[data-video]")) {
+            val id = script.attr("data-video").trim()
+            if (id.matches(Regex("[A-Za-z0-9]+")) &&
+                loadExtractor("https://www.dailymotion.com/video/$id", referer = mainUrl, subtitleCallback, callback)
+            ) found = true
+        }
+        return found
+    }
+
+    override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse? {
+        val url = mainUrlFor(request, page)
+        val doc = Jsoup.parse(app.get(url, referer = mainUrl).text, url)
+        val results = cards(doc)
+        return newHomePageResponse(request.name, results, hasNext = results.isNotEmpty() && page < 30)
+    }
+
+    override suspend fun search(query: String): List<SearchResponse>? {
+        val url = searchUrl(query.trim())
+        val doc = Jsoup.parse(app.get(url, referer = mainUrl).text, url)
+        return cards(doc)
+    }
+
+    override suspend fun load(url: String): LoadResponse? {
+        val pageUrl = extAbsolute(mainUrl, url)
+        val doc = Jsoup.parse(app.get(pageUrl, referer = mainUrl).text, pageUrl)
+        val title = detailTitle(doc).replace(Regex("\\s+"), " ").trim()
+        if (title.isBlank()) return null
+        val episodes = episodeElements(doc).mapIndexedNotNull { index, el ->
+            val href = episodeHref(el)
+            if (href.isBlank()) null else newEpisode(href) {
+                name = episodeLabel(el, index)
+                episode = extNumber(episodeLabel(el, index), index + 1)
+                season = 1
+                posterUrl = extPoster(el, pageUrl) ?: detailPoster(doc)
+            }
+        }.distinctBy { it.data }
+        return newAnimeLoadResponse(title, pageUrl, TvType.Anime) {
+            posterUrl = detailPoster(doc)
+            this.plot = detailDescription(doc)
+            addEpisodes(DubStatus.Subbed, episodes)
+        }
+    }
+
+    override suspend fun loadLinks(
+        data: String,
+        isCasting: Boolean,
+        subtitleCallback: (SubtitleFile) -> Unit,
+        callback: (ExtractorLink) -> Unit
+    ): Boolean = extractEpisode(data.substringBefore('#'), subtitleCallback, callback)
+}
+
+class AnimeGGPort : HtmlAnimePort() {
+    override var mainUrl = "https://www.animegg.org"
+    override var name = "AnimeGG"
+    override fun cards(doc: org.jsoup.nodes.Document): List<SearchResponse> {
+        val out = linkedMapOf<String, SearchResponse>()
+        for (a in doc.select("a.mse")) {
+            val href = a.attr("abs:href").ifBlank { extAbsolute(mainUrl, a.attr("href")) }
+            val title = extText(a, "h2").ifBlank { a.attr("title") }.trim()
+            if (href.contains("/series/") && title.isNotBlank()) out[href] = newAnimeSearchResponse(title, href) {
+                posterUrl = extPoster(a, mainUrl)
+                addDubStatus(dubExist = true, subExist = true)
+            }
+        }
+        for (card in doc.select("li.fea")) {
+            val a = card.selectFirst("a.releaseLink, .rightpop a, a.fealink") ?: continue
+            val href = a.attr("abs:href").ifBlank { extAbsolute(mainUrl, a.attr("href")) }
+            val title = a.text().trim()
+            if (href.contains("/series/") && title.isNotBlank()) out[href] = newAnimeSearchResponse(title, href) {
+                posterUrl = extPoster(card, mainUrl)
+                addDubStatus(dubExist = true, subExist = true)
+            }
+        }
+        return out.values.toList()
+    }
+    override fun detailTitle(doc: org.jsoup.nodes.Document) = extText(doc, ".media-body h1")
+    override fun detailPoster(doc: org.jsoup.nodes.Document): String? =
+        doc.selectFirst(".media img.media-object")?.attr("abs:src")?.takeIf { it.isNotBlank() } ?: super.detailPoster(doc)
+    override fun detailDescription(doc: org.jsoup.nodes.Document): String? =
+        extText(doc, "p.ptext").takeIf { it.isNotBlank() } ?: super.detailDescription(doc)
+    override fun episodeElements(doc: org.jsoup.nodes.Document) = doc.select("ul.newmanga li a.anm_det_pop")
+    override fun episodeLabel(el: Element, index: Int): String =
+        extText(el.parent(), "i.anititle").ifBlank { "Episode ${extNumber(el.text(), index + 1)}" }
+
+    override suspend fun loadLinks(data: String, isCasting: Boolean, subtitleCallback: (SubtitleFile) -> Unit, callback: (ExtractorLink) -> Unit): Boolean {
+        val pageUrl = extAbsolute(mainUrl, data.substringBefore('#'))
+        val doc = Jsoup.parse(app.get(pageUrl, referer = mainUrl).text, pageUrl)
+        val wanted = data.substringAfter('#', "")
+        val players = doc.select("#videos a[data-id]").filter {
+            val version = it.attr("data-version").lowercase()
+            it.attr("data-id").matches(Regex("\\d+")) && (version == "subbed" || version == "dubbed") &&
+                (wanted.isBlank() || wanted == version)
+        }
+        var found = false
+        for (player in players) {
+            val embed = "$mainUrl/embed/${player.attr("data-id")}"
+            val html = app.get(embed, referer = pageUrl).text
+            val start = html.indexOf("videoSources")
+            if (start < 0) continue
+            val end = html.indexOf("];", start).let { if (it < 0) html.length else it }
+            val block = html.substring(start, end)
+            val regex = Regex("""\\{\\s*file:\\s*["']([^"']+)["'](?:,\\s*label:\\s*["']([^"']*)["'])?""")
+            for (m in regex.findAll(block)) {
+                val raw = m.groupValues[1].replace("\\\\/", "/")
+                val url = extAbsolute(embed, raw)
+                val quality = Regex("(\\d{3,4})p", RegexOption.IGNORE_CASE).find(m.groupValues.getOrElse(2) { "" })?.groupValues?.get(1)
+                callback(newExtractorLink(source = name, name = "${player.attr("data-mirror").ifBlank { name }} ${if (wanted == "dubbed") "Dub" else "Sub"} ${quality?.plus("p") ?: ""}".trim(), url = url, type = ExtractorLinkType.VIDEO) {
+                    referer = embed
+                })
+                found = true
+            }
+        }
+        return found
+    }
+}
+
+class AnimeHeavenPort : HtmlAnimePort() {
+    override var mainUrl = "https://animeheaven.me"
+    override var name = "AnimeHeaven"
+    override fun searchUrl(query: String) = "$mainUrl/search.php?s=${URLEncoder.encode(query, "UTF-8")}"
+    override fun mainUrlFor(request: MainPageRequest, page: Int): String = extAbsolute(mainUrl, if (request.name.contains("Popular", true)) "/popular.php" else "/new.php")
+    override fun cards(doc: org.jsoup.nodes.Document): List<SearchResponse> {
+        val out = linkedMapOf<String, SearchResponse>()
+        for (card in doc.select("div.chart, div.similarimg")) {
+            val a = card.selectFirst(".charttitle a, .similarname a") ?: continue
+            val href = a.attr("abs:href").ifBlank { extAbsolute(mainUrl, a.attr("href")) }
+            val title = a.text().trim()
+            if (href.contains("anime.php?") && title.isNotBlank()) out[href] = newAnimeSearchResponse(title, href) {
+                posterUrl = extPoster(card, mainUrl)
+                addDubStatus(dubExist = false, subExist = true)
+            }
+        }
+        return out.values.toList()
+    }
+    override fun detailTitle(doc: org.jsoup.nodes.Document) = extText(doc, ".infotitle")
+    override fun detailPoster(doc: org.jsoup.nodes.Document): String? =
+        doc.selectFirst("img.posterimg")?.attr("abs:src")?.takeIf { it.isNotBlank() } ?: super.detailPoster(doc)
+    override fun detailDescription(doc: org.jsoup.nodes.Document): String? =
+        extText(doc, ".infodes").takeIf { it.isNotBlank() } ?: super.detailDescription(doc)
+    override fun episodeElements(doc: org.jsoup.nodes.Document) = doc.select("a[href='gate.php'][id]")
+    override fun episodeHref(el: Element): String = el.attr("id").takeIf { it.matches(Regex("[0-9a-fA-F]{32}")) }.orEmpty()
+    override fun episodeLabel(el: Element, index: Int): String =
+        "Episode ${extNumber(extText(el, ".watch2"), index + 1)}"
+
+    override suspend fun load(url: String): LoadResponse? {
+        val pageUrl = extAbsolute(mainUrl, url)
+        val doc = Jsoup.parse(app.get(pageUrl, referer = mainUrl).text, pageUrl)
+        val title = detailTitle(doc).ifBlank { return null }
+        val episodes = episodeElements(doc).mapIndexedNotNull { index, el ->
+            val key = episodeHref(el)
+            if (key.isBlank()) null else newEpisode(key) {
+                name = episodeLabel(el, index)
+                episode = extNumber(name, index + 1)
+                season = 1
+            }
+        }
+        return newAnimeLoadResponse(title, pageUrl, TvType.Anime) {
+            posterUrl = detailPoster(doc)
+            this.plot = detailDescription(doc)
+            addEpisodes(DubStatus.Subbed, episodes)
+        }
+    }
+
+    override suspend fun loadLinks(data: String, isCasting: Boolean, subtitleCallback: (SubtitleFile) -> Unit, callback: (ExtractorLink) -> Unit): Boolean {
+        val response = app.get("$mainUrl/gate.php", headers = mapOf("Cookie" to "key=$data"), referer = mainUrl)
+        val doc = Jsoup.parse(response.text, "$mainUrl/gate.php")
+        val src = doc.selectFirst("source[type=video/mp4]")?.attr("abs:src")
+            ?: doc.selectFirst("source[type=video/mp4]")?.attr("src")?.let { extAbsolute(mainUrl, it) }
+            ?: return false
+        callback(newExtractorLink(source = name, name = name, url = src, type = ExtractorLinkType.VIDEO))
+        return true
+    }
+}
+
+abstract class AnimeStreamThemePort : HtmlAnimePort() {
+    override fun searchUrl(query: String) = "$mainUrl/?s=${URLEncoder.encode(query, "UTF-8")}"
+    override fun mainUrlFor(request: MainPageRequest, page: Int): String =
+        if (request.name.contains("Popular", true)) "$mainUrl/anime/?order=popular&page=$page"
+        else "$mainUrl/anime/?order=update&page=$page"
+    override fun cards(doc: org.jsoup.nodes.Document): List<SearchResponse> {
+        val out = linkedMapOf<String, SearchResponse>()
+        for (card in doc.select(".listupd article.bs")) {
+            val a = card.selectFirst("a[itemprop=url]") ?: card.selectFirst("a") ?: continue
+            val href = a.attr("abs:href").ifBlank { extAbsolute(mainUrl, a.attr("href")) }
+            val title = extText(card, ".tt h2").ifBlank { a.attr("title") }
+            if (href.startsWith(mainUrl) && title.isNotBlank()) out[href] = newAnimeSearchResponse(title, href) {
+                posterUrl = extPoster(card, mainUrl)
+                addDubStatus(dubExist = false, subExist = true)
+            }
+        }
+        return out.values.toList()
+    }
+    override fun detailTitle(doc: org.jsoup.nodes.Document) = extText(doc, "h1.entry-title")
+    override fun detailPoster(doc: org.jsoup.nodes.Document): String? =
+        doc.selectFirst(".thumbook .thumb img")?.let { extPoster(it.parent(), mainUrl) } ?: super.detailPoster(doc)
+    override fun detailDescription(doc: org.jsoup.nodes.Document): String? =
+        doc.select(".synp .entry-content p").joinToString("\\n\\n") { it.text().trim() }.takeIf { it.isNotBlank() }
+    override fun episodeElements(doc: org.jsoup.nodes.Document) = doc.select(".eplister ul li a")
+    override fun episodeLabel(el: Element, index: Int): String =
+        extText(el.parent(), ".epl-title").ifBlank { extText(el.parent(), ".epl-num").ifBlank { "Episode ${index + 1}" } }
+    override suspend fun extractEpisode(url: String, subtitleCallback: (SubtitleFile) -> Unit, callback: (ExtractorLink) -> Unit): Boolean {
+        val page = app.get(url, referer = mainUrl)
+        val doc = Jsoup.parse(page.text, url)
+        val options = doc.select("select.mirror option").take(8)
+        val pages = options.mapNotNull { it.attr("value").takeIf { v -> v.startsWith("http") } }.ifEmpty { listOf(url) }
+        var found = false
+        for (serverPage in pages) {
+            try {
+                val embedDoc = if (serverPage == url) doc else Jsoup.parse(app.get(serverPage, referer = url).text, serverPage)
+                val frame = embedDoc.selectFirst("#pembed iframe[src]") ?: embedDoc.selectFirst("iframe[src]")
+                val src = frame?.attr("abs:src")?.takeIf { it.isNotBlank() }
+                if (src != null) {
+                    if (loadExtractor(src, referer = serverPage, subtitleCallback, callback)) found = true
+                } else {
+                    val videoId = embedDoc.selectFirst("#pembed script[data-video]")?.attr("data-video").orEmpty()
+                    if (videoId.matches(Regex("[A-Za-z0-9]+")) &&
+                        loadExtractor("https://www.dailymotion.com/video/$videoId", referer = serverPage, subtitleCallback, callback)
+                    ) found = true
+                }
+            } catch (_: Exception) { }
+        }
+        return found
+    }
+}
+
+class LMAnimePort : AnimeStreamThemePort() {
+    override var mainUrl = "https://lmanime.com"
+    override var name = "LMAnime"
+}
+
+class LuciferDonghuaPort : AnimeStreamThemePort() {
+    override var mainUrl = "https://luciferdonghua.in"
+    override var name = "Lucifer Donghua"
+    override fun cards(doc: org.jsoup.nodes.Document): List<SearchResponse> {
+        val results = super.cards(doc)
+        return results
+    }
+    override fun detailTitle(doc: org.jsoup.nodes.Document): String =
+        extText(doc, "h1.entry-title").ifBlank { extText(doc, "h1") }
+}
+
+/** AnimeParadise's public JSON API adapter. */
+class AnimeParadisePort : MainAPI() {
+    override var mainUrl = "https://www.animeparadise.moe"
+    override var name = "AnimeParadise"
+    override var lang = "en"
+    override val hasMainPage = true
+    override val supportedTypes = setOf(TvType.Anime, TvType.OVA, TvType.Movie)
+    private val apiUrl = "https://api.animeparadise.moe"
+    private fun getJson(url: String) = JSONObject(app.get(url, referer = mainUrl).text)
+    private fun list(params: String): List<SearchResponse> {
+        val body = getJson("$apiUrl/search?$params")
+        val arr = body.optJSONArray("data") ?: JSONArray()
+        return (0 until arr.length()).mapNotNull { i ->
+            val item = arr.optJSONObject(i) ?: return@mapNotNull null
+            val slug = item.optString("link")
+            val title = item.optString("title")
+            if (slug.isBlank() || title.isBlank()) return@mapNotNull null
+            val image = item.optJSONObject("posterImage")
+            val poster = image?.optString("large")?.takeIf { it.isNotBlank() }
+                ?: image?.optString("medium")?.takeIf { it.isNotBlank() }
+            newAnimeSearchResponse(title, slug) {
+                posterUrl = poster
+                addDubStatus(dubExist = false, subExist = true)
+            }
+        }
+    }
+    override val mainPage = listOf(
+        MainPageData("Popular", "/popular", false),
+        MainPageData("Recently Updated", "/latest", false)
+    )
+    override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse? {
+        val sort = if (request.name == "Popular") "POPULARITY" else "POST_DATE"
+        val results = list("sort=$sort&page=$page&limit=20")
+        return newHomePageResponse(request.name, results, hasNext = results.size >= 20)
+    }
+    override suspend fun search(query: String): List<SearchResponse>? =
+        list("q=${URLEncoder.encode(query, "UTF-8")}&page=1&limit=20")
+    private fun anime(slug: String) = getJson("$apiUrl/anime/${URLEncoder.encode(slug, "UTF-8")}").optJSONObject("data")
+        ?: JSONObject()
+    override suspend fun load(url: String): LoadResponse? {
+        val details = anime(url)
+        val title = details.optString("title")
+        if (title.isBlank()) return null
+        val id = details.optString("_id")
+        val episodeBody = getJson("$apiUrl/anime/${URLEncoder.encode(id, "UTF-8")}/episode")
+        val arr = episodeBody.optJSONArray("data") ?: JSONArray()
+        val episodes = (0 until arr.length()).mapNotNull { i ->
+            val ep = arr.optJSONObject(i) ?: return@mapNotNull null
+            val uid = ep.optString("uid")
+            if (uid.isBlank()) return@mapNotNull null
+            val num = ep.optString("number").toDoubleOrNull()
+            newEpisode("$id/$uid") {
+                name = ep.optString("title").ifBlank { "Episode ${num ?: i + 1}" }
+                episode = num?.toInt() ?: i + 1
+                season = 1
+            }
+        }.reversed()
+        val image = details.optJSONObject("posterImage")
+        val poster = image?.optString("large")?.takeIf { it.isNotBlank() } ?: image?.optString("medium")
+        return newAnimeLoadResponse(title, "$mainUrl/anime/$url", TvType.Anime) {
+            posterUrl = poster
+            this.plot = details.optString("synopsys").takeIf { it.isNotBlank() }
+            addEpisodes(DubStatus.Subbed, episodes)
+        }
+    }
+    override suspend fun loadLinks(data: String, isCasting: Boolean, subtitleCallback: (SubtitleFile) -> Unit, callback: (ExtractorLink) -> Unit): Boolean {
+        val parts = data.split("/", limit = 2)
+        if (parts.size != 2) return false
+        val answer = getJson("$apiUrl/ep/${URLEncoder.encode(parts[1], "UTF-8")}?origin=${URLEncoder.encode(parts[0], "UTF-8")}")
+        val stream = answer.optJSONObject("data")?.optJSONObject("episode")?.optString("streamLink").orEmpty()
+        if (stream.isBlank()) return false
+        val playlist = "https://stream.animeparadise.moe/m3u8?url=$stream"
+        callback(newExtractorLink(source = name, name = "AnimeParadise Auto", url = playlist, type = ExtractorLinkType.M3U8))
+        return true
+    }
+}
+
+/** AnimeX uses a GraphQL catalogue and a separate REST stream API. */
+class AnimeXPort : MainAPI() {
+    override var mainUrl = "https://animex.one"
+    override var name = "AnimeX"
+    override var lang = "en"
+    override val hasMainPage = true
+    override val supportedTypes = setOf(TvType.Anime, TvType.OVA, TvType.Movie)
+    private val catalog = "https://graphql.animex.one"
+    private val streams = "https://pp.animex.one"
+    private fun gql(query: String, variables: JSONObject = JSONObject()): JSONObject {
+        val body = JSONObject().put("query", query).put("variables", variables)
+        val response = app.post("$catalog/graphql", data = body.toString(), headers = mapOf("Content-Type" to "application/json"))
+        return JSONObject(response.text).optJSONObject("data") ?: JSONObject()
+    }
+    private fun cover(node: JSONObject): String? {
+        val image = node.opt("coverImage")
+        return if (image is JSONObject) image.optString("extraLarge").ifBlank { image.optString("large") } else image?.toString()
+    }
+    private fun toSearch(node: JSONObject): SearchResponse? {
+        val id = node.optString("id")
+        val titleObj = node.optJSONObject("title")
+        val title = node.optString("titleEnglish").ifBlank { node.optString("titleRomaji") }
+            .ifBlank { titleObj?.optString("english").orEmpty().ifBlank { titleObj?.optString("romaji").orEmpty() } }
+        if (id.isBlank() || title.isBlank() || node.optBoolean("isAdult")) return null
+        return newAnimeSearchResponse(title, id) {
+            posterUrl = cover(node)
+            addDubStatus(dubExist = node.optInt("dubCount") > 0, subExist = node.optInt("subCount", 1) > 0)
+        }
+    }
+    private fun catalogue(queryText: String, page: Int): List<SearchResponse> {
+        val filter = JSONObject().put("includeAdult", false)
+        if (queryText.isNotBlank()) filter.put("query", queryText)
+        val variables = JSONObject().put("f", filter)
+            .put("s", JSONArray().put(JSONObject().put("field", "POPULARITY").put("direction", "DESC")))
+            .put("l", 30).put("o", (page - 1) * 30)
+        val data = gql("query($f:AnimeCatalogFilterInput,$s:[AnimeSortInput!],$l:Int,$o:Int){catalogAnime(filter:$f,sort:$s,limit:$l,offset:$o){items{id titleRomaji titleEnglish coverImage status format genres seasonYear subCount dubCount isAdult} hasNextPage}}", variables)
+        val arr = data.optJSONObject("catalogAnime")?.optJSONArray("items") ?: JSONArray()
+        return (0 until arr.length()).mapNotNull { toSearch(arr.optJSONObject(it) ?: JSONObject()) }
+    }
+    override val mainPage = listOf(MainPageData("Popular", "/popular", false), MainPageData("Recently Updated", "/recent", false))
+    override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse? {
+        val items = if (request.name == "Recently Updated") {
+            val obj = JSONObject(app.get("$catalog/api/recent?page=$page").text)
+            val arr = obj.optJSONArray("results") ?: JSONArray()
+            (0 until arr.length()).mapNotNull { toSearch(arr.optJSONObject(it) ?: JSONObject()) }
+        } else catalogue("", page)
+        return newHomePageResponse(request.name, items, hasNext = items.size >= 30)
+    }
+    override suspend fun search(query: String): List<SearchResponse>? = catalogue(query, 1)
+    override suspend fun load(url: String): LoadResponse? {
+        val data = gql("query($id:String!){anime(id:$id){id titleRomaji titleEnglish description status format genres seasonYear coverImage synonyms studios isAdult}}", JSONObject().put("id", url))
+        val node = data.optJSONObject("anime") ?: return null
+        val title = node.optString("titleEnglish").ifBlank { node.optString("titleRomaji") }
+        if (title.isBlank()) return null
+        val epArr = JSONArray(app.get("$streams/rest/api/episodes?id=$url").text)
+        val episodes = (0 until epArr.length()).mapNotNull { i ->
+            val ep = epArr.optJSONObject(i) ?: return@mapNotNull null
+            val number = ep.optDouble("number", Double.NaN)
+            if (number.isNaN()) return@mapNotNull null
+            val hasSub = ep.optBoolean("hasSub", true)
+            val hasDub = ep.optBoolean("hasDub", false)
+            listOf("sub" to hasSub, "dub" to hasDub).filter { it.second }.map { (type, _) ->
+                newEpisode("$url/${number}/$type") {
+                    name = ep.optJSONObject("titles")?.optString("en")?.ifBlank { "Episode $number" } ?: "Episode $number"
+                    episode = number.toInt()
+                    season = 1
+                }
+            }
+        }.flatten().flatten().sortedByDescending { it.episode ?: 0 }
+        return newAnimeLoadResponse(title, "$mainUrl/anime/$url", TvType.Anime) {
+            posterUrl = cover(node)
+            this.plot = node.optString("description").takeIf { it.isNotBlank() }
+            addEpisodes(DubStatus.Subbed, episodes.filter { !it.data.endsWith("/dub") })
+            addEpisodes(DubStatus.Dubbed, episodes.filter { it.data.endsWith("/dub") })
+        }
+    }
+    override suspend fun loadLinks(data: String, isCasting: Boolean, subtitleCallback: (SubtitleFile) -> Unit, callback: (ExtractorLink) -> Unit): Boolean {
+        val p = data.split("/")
+        if (p.size != 3) return false
+        val id = p[0]; val number = p[1]; val type = p[2]
+        val serversJson = JSONObject(app.get("$streams/rest/api/servers?id=$id&epNum=$number").text)
+        val providers = serversJson.optJSONArray(if (type == "dub") "dubProviders" else "subProviders") ?: JSONArray()
+        val known = listOf("nero", "loli", "yuki", "zuna", "sora")
+        var found = false
+        for (provider in known) {
+            var listed = false
+            for (i in 0 until providers.length()) if (providers.optJSONObject(i)?.optString("id") == provider) listed = true
+            if (!listed) continue
+            try {
+                val url = "$streams/rest/api/sources?id=$id&epNum=$number&type=$type&providerId=$provider"
+                val answer = JSONObject(app.get(url).text)
+                val sources = answer.optJSONArray("sources") ?: JSONArray()
+                val first = sources.optJSONObject(0)?.optString("url").orEmpty()
+                if (first.isBlank()) continue
+                val headers = answer.optJSONObject("headers")
+                callback(newExtractorLink(source = name, name = provider, url = first, type = ExtractorLinkType.M3U8) {
+                    referer = headers?.optString("referer")?.takeIf { it.isNotBlank() }
+                    this.headers = headers?.let { mapOf("Origin" to it.optString("origin"), "Referer" to it.optString("referer")).filterValues { v -> v.isNotBlank() } } ?: emptyMap()
+                })
+                found = true
+            } catch (_: Exception) { }
+        }
+        return found
+    }
+}
