@@ -450,7 +450,7 @@ class AnimeXPort : MainAPI() {
     }
     override suspend fun search(query: String): List<SearchResponse>? = catalogue(query, 1)
     override suspend fun load(url: String): LoadResponse? {
-        val data = gql("query(\$f:AnimeCatalogFilterInput,\$s:[AnimeSortInput!],\$l:Int,\$o:Int){catalogAnime(filter:\$f,sort:\$s,limit:\$l,offset:\$o){items{id titleRomaji titleEnglish coverImage status format genres seasonYear subCount dubCount isAdult} hasNextPage}}", variables)
+        val data = gql("query(\$id:String!){anime(id:\$id){id titleRomaji titleEnglish description status format genres seasonYear coverImage synonyms studios isAdult}}", JSONObject().put("id", url))
         val node = data.optJSONObject("anime") ?: return null
         val title = node.optString("titleEnglish").ifBlank { node.optString("titleRomaji") }
         if (title.isBlank()) return null
