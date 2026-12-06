@@ -32,7 +32,7 @@ private fun extNumber(text: String, fallback: Int): Int =
  * Shared HTML provider contract for the four server-rendered sites. Each adapter supplies its own
  * stable selectors and URL shapes; no source is represented by a metadata-only placeholder.
  */
-private abstract class HtmlAnimePort : MainAPI() {
+abstract class HtmlAnimePort : MainAPI() {
     abstract override var mainUrl: String
     abstract override var name: String
     override var lang = "en"
@@ -234,7 +234,7 @@ class AnimeHeavenPort : HtmlAnimePort() {
             val key = episodeHref(el)
             if (key.isBlank()) null else newEpisode(key) {
                 name = episodeLabel(el, index)
-                episode = extNumber(name, index + 1)
+                episode = extNumber(episodeLabel(el, index), index + 1)
                 season = 1
             }
         }
@@ -275,8 +275,12 @@ abstract class AnimeStreamThemePort : HtmlAnimePort() {
         return out.values.toList()
     }
     override fun detailTitle(doc: org.jsoup.nodes.Document) = extText(doc, "h1.entry-title")
-    override fun detailPoster(doc: org.jsoup.nodes.Document): String? =
-        doc.selectFirst(".thumbook .thumb img")?.let { extPoster(it.parent(), mainUrl) } ?: super.detailPoster(doc)
+    override fun detailPoster(doc: org.jsoup.nodes.Document): String? {
+        val img = doc.selectFirst(".thumbook .thumb img") ?: return super.detailPoster(doc)
+        val raw = img.attr("data-src").ifBlank { img.attr("src") }
+        return raw.takeIf { it.isNotBlank() && !it.startsWith("data:") }?.let { extAbsolute(mainUrl, it) }
+            ?: super.detailPoster(doc)
+    }
     override fun detailDescription(doc: org.jsoup.nodes.Document): String? =
         doc.select(".synp .entry-content p").joinToString("\\n\\n") { it.text().trim() }.takeIf { it.isNotBlank() }
     override fun episodeElements(doc: org.jsoup.nodes.Document) = doc.select(".eplister ul li a")
@@ -410,8 +414,17 @@ class AnimeXPort : MainAPI() {
     private val catalog = "https://graphql.animex.one"
     private val streams = "https://pp.animex.one"
     private suspend fun gql(query: String, variables: JSONObject = JSONObject()): JSONObject {
-        val body = JSONObject().put("query", query).put("variables", variables)
-        val response = app.post("$catalog/graphql", data = body.toString(), headers = mapOf("Content-Type" to "application/json"))
+        val variableMap = mutableMapOf<String, Any>()
+        val keys = variables.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            variableMap[key] = variables.get(key)
+        }
+        val response = app.post(
+            "$catalog/graphql",
+            json = mapOf("query" to query, "variables" to variableMap),
+            headers = mapOf("Content-Type" to "application/json")
+        )
         return JSONObject(response.text).optJSONObject("data") ?: JSONObject()
     }
     private fun cover(node: JSONObject): String? {
@@ -496,7 +509,7 @@ class AnimeXPort : MainAPI() {
                 if (first.isBlank()) continue
                 val headers = answer.optJSONObject("headers")
                 callback(newExtractorLink(source = name, name = provider, url = first, type = ExtractorLinkType.M3U8) {
-                    referer = headers?.optString("referer")?.takeIf { it.isNotBlank() }
+                    referer = headers?.optString("referer")?.takeIf { it.isNotBlank() } ?: "$streams/"
                     this.headers = headers?.let { mapOf("Origin" to it.optString("origin"), "Referer" to it.optString("referer")).filterValues { v -> v.isNotBlank() } } ?: emptyMap()
                 })
                 found = true
