@@ -550,13 +550,13 @@ class AnimeXPort : MainAPI() {
         val epArr = JSONArray(app.get("$streams/rest/api/episodes?id=$url").text)
         val episodes = (0 until epArr.length()).mapNotNull { i ->
             val ep = epArr.optJSONObject(i) ?: return@mapNotNull null
-            val number = ep.optDouble("number", Double.NaN)
-            if (number.isNaN()) return@mapNotNull null
+            val numberText = ep.optString("number")
+            val number = numberText.toDoubleOrNull() ?: return@mapNotNull null
             val hasSub = ep.optBoolean("hasSub", true)
             val hasDub = ep.optBoolean("hasDub", false)
             listOf("sub" to hasSub, "dub" to hasDub).filter { it.second }.map { (type, _) ->
-                newEpisode("$url/${number}/$type") {
-                    name = ep.optJSONObject("titles")?.optString("en")?.ifBlank { "Episode $number" } ?: "Episode $number"
+                newEpisode("$url/$numberText/$type") {
+                    name = ep.optJSONObject("titles")?.optString("en")?.ifBlank { "Episode $numberText" } ?: "Episode $numberText"
                     episode = number.toInt()
                     season = 1
                 }
