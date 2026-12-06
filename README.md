@@ -19,8 +19,15 @@ Open **Settings → Extensions → Add Repository** and paste:
 
 The three additional anime providers are existing CloudStream packages maintained upstream by Phisher98 and are indexed here without modifying their binaries.
 
-## About the requested Anime Extension Source providers
+## Native CloudStream ports
 
-AnimeGG, AnimeHeaven, AnimeParadise, AnimeX, LMAnime and Lucifer Donghua are currently published as TypeScript/JavaScript extensions for a different extension runtime, not as CloudStream `.cs3` packages. They cannot be installed in CloudStream by simply copying their metadata or changing a URL. They need individual Kotlin/CloudStream ports and testing before they can safely be added. DonghuaStream is available in a CloudStream package from another provider, but its package is marked Chinese (`zh`), so it is not included in this English-focused list.
+The following sources now have native Kotlin/CloudStream provider implementations in this repository:
 
-This repository only lists packages that have a compatible CloudStream build and usable package metadata.
+- **AnimeGG** — English subbed and dubbed catalogue; direct MP4 player resolution.
+- **AnimeHeaven** — English subbed catalogue; cookie-keyed MP4 player.
+- **AnimeParadise** — public JSON API catalogue, episode list and HLS stream resolver.
+- **AnimeX** — GraphQL catalogue and REST-backed sub/dub provider streams.
+- **LMAnime** — AnimeStream-theme catalogue and supported Dailymotion/OK.ru player extraction.
+- **Lucifer Donghua** — English donghua catalogue and supported Dailymotion/OK.ru player extraction.
+
+These ports are being validated against the upstream sites and the CloudStream build. Availability of individual mirrors depends on the upstream provider; unsupported or blocked mirrors are skipped rather than bypassed.
