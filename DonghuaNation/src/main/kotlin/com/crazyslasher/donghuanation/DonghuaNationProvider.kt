@@ -246,78 +246,38 @@ class DonghuaNationProvider : MainAPI() {
         val serverButtons = doc.select("[data-player-config-url]")
         val visitedPlayers = linkedSetOf<String>()
 
-        suspend fun emitHls(
-            streamUrl: String,
-            label: String,
-            streamReferer: String,
-            headers: Map<String, String>,
-            output: MutableList<ExtractorLink>,
-            audioTracks: List<AudioFile> = emptyList()
-        ) {
+        suspend fun emitHls(streamUrl: String, label: String, streamReferer: String, headers: Map<String, String>, output: MutableList<ExtractorLink>) {
             val url = absoluteUrl(streamUrl, streamReferer) ?: return
             if (!url.contains(".m3u8", true)) return
             output.add(newExtractorLink(source = name, name = label, url = url, type = ExtractorLinkType.M3U8) {
                 referer = streamReferer
                 this.headers = headers
-                this.audioTracks = audioTracks
             })
             apiLinksFound = true
         }
 
         suspend fun emitPlaylist(masterUrl: String, label: String, streamReferer: String, headers: Map<String, String>, output: MutableList<ExtractorLink>) {
             val master = absoluteUrl(masterUrl, streamReferer) ?: return
-            var bestVariant: String? = null
-            var bestHeight = -1
-            var audioTracks: List<AudioFile> = emptyList()
             try {
                 val playlist = app.get(master, headers = headers, referer = streamReferer).text
-
-                // Some server manifests put audio in separate EXT-X-MEDIA playlists.
-                // If we hand CloudStream only a video variant, its video plays silently.
-                // Parse those renditions and attach them as explicit audio tracks.
-                val discoveredAudio = mutableListOf<AudioFile>()
-                for (mediaLine in playlist.lines()) {
-                    if (!mediaLine.startsWith("#EXT-X-MEDIA:", true)) continue
-                    val attributes = mediaLine.substringAfter(':')
-                    if (!Regex("""(?:^|,)TYPE=AUDIO(?:,|$)""", RegexOption.IGNORE_CASE).containsMatchIn(attributes)) continue
-                    val rawAudioUrl = Regex("""(?:^|,)URI="([^"]+)"""", RegexOption.IGNORE_CASE)
-                        .find(attributes)?.groupValues?.getOrNull(1) ?: continue
-                    val audioUrl = absoluteUrl(rawAudioUrl, master) ?: continue
-                    discoveredAudio.add(newAudioFile(audioUrl) {
-                        this.headers = headers
-                    })
-                }
-                audioTracks = discoveredAudio
-
                 val lines = playlist.lines()
                 val emittedVariants = linkedSetOf<String>()
                 for (i in lines.indices) {
                     if (!lines[i].contains("#EXT-X-STREAM-INF", true)) continue
                     val resolution = Regex("""RESOLUTION=\d+x(\d+)""", RegexOption.IGNORE_CASE)
-                        .find(lines[i])?.groupValues?.getOrNull(1)?.toIntOrNull()
+                        .find(lines[i])?.groupValues?.getOrNull(1)
                     val variantRaw = lines.getOrNull(i + 1)?.trim().orEmpty()
                     if (variantRaw.isBlank() || variantRaw.startsWith("#")) continue
                     val variant = absoluteUrl(variantRaw, master) ?: continue
                     if (!emittedVariants.add(variant)) continue
-                    val quality = resolution?.let { it.toString() + "p" } ?: "Variant"
-                    emitHls(variant, "$label · $quality", streamReferer, headers, output, audioTracks)
-                    if (resolution != null && resolution > bestHeight) {
-                        bestHeight = resolution
-                        bestVariant = variant
-                    }
+                    val quality = resolution?.let { it + "p" } ?: "Variant"
+                    emitHls(variant, "$label · $quality", streamReferer, headers, output)
                 }
             } catch (_: Exception) {
                 // Keep the master link if variant discovery is blocked.
             }
-
-            // Keep the original adaptive master available as a separate choice.
-            emitHls(master, "$label · Adaptive", streamReferer, headers, output, audioTracks)
-
-            // CloudStream's Auto entry is more reliable when the host's master
-            // playlist has external audio groups: use its highest listed video
-            // rendition and attach the matching audio playlist explicitly.
-            // This is a best-quality fallback rather than bitrate adaptation.
-            emitHls(bestVariant ?: master, "$label · Auto", streamReferer, headers, output, audioTracks)
+            // Put Auto last so it remains the preferred adaptive choice.
+            emitHls(master, "$label · Auto", streamReferer, headers, output)
         }
 
         for (button in serverButtons) {
@@ -330,62 +290,14 @@ class DonghuaNationProvider : MainAPI() {
                 val config = org.json.JSONObject(configText)
 
                 if (config.optString("provider") == "dailymotion") {
-                    val videoId = config.optString("video_id")
+                    val videoId = config.optString("video_id").trim()
                     if (videoId.isBlank()) continue
-                    val playerId = config.optString("player_id").ifBlank { "x1j18a" }
-                    if (!visitedPlayers.add("dm:$videoId")) continue
-                    val metadataUrl = "https://www.dailymotion.com/player/metadata/video/$videoId"
-                    val metadataResponse = app.get(
-                        metadataUrl,
-                        headers = mapOf("User-Agent" to "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36"),
-                        referer = mainUrl
-                    )
-                    val metadata = org.json.JSONObject(metadataResponse.text)
-                    val metadataCookie = metadataResponse.headers["Set-Cookie"].orEmpty()
-                        .ifBlank { metadataResponse.headers["set-cookie"].orEmpty() }
-                    val qualities = metadata.optJSONObject("qualities") ?: continue
-                    val autoEntries = qualities.optJSONArray("auto")
-                    val autoUrl = autoEntries?.optJSONObject(0)?.optString("url").orEmpty()
-                    val metadataId = metadata.optString("id").ifBlank { videoId }
-                    val streamHeaders = linkedMapOf(
-                        "User-Agent" to "Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36",
-                        "Referer" to "https://geo.dailymotion.com/player/$playerId.html?video=$metadataId"
-                    )
-                    val cookiePairs = linkedMapOf<String, String>()
-                    val cookieMatches = Regex("""(?:^|[,;])\s*([A-Za-z0-9_]+)=([^;,\s]+)""").findAll(metadataCookie)
-                    for (match in cookieMatches) {
-                        val cookieName = match.groupValues[1]
-                        if (cookieName == "v1st" || cookieName == "dmvk" || cookieName == "ts") {
-                            cookiePairs[cookieName] = match.groupValues[2]
-                        }
-                    }
-                    if (!cookiePairs.containsKey("v1st")) {
-                        val visitor = Regex("""[?&]dmV1st=([A-Za-z0-9]+)""")
-                            .find(autoUrl)?.groupValues?.getOrNull(1)
-                        if (!visitor.isNullOrBlank()) cookiePairs["v1st"] = visitor
-                    }
-                    if (cookiePairs.isNotEmpty()) {
-                        streamHeaders["Cookie"] = cookiePairs.entries.joinToString("; ") { it.key + "=" + it.value }
-                    }
 
-                    val subtitles = metadata.optJSONObject("subtitles")?.optJSONObject("data")
-                    if (subtitles != null) {
-                        val keys = subtitles.keys()
-                        while (keys.hasNext()) {
-                            val key = keys.next()
-                            val entry = subtitles.optJSONObject(key) ?: continue
-                            val urls = entry.optJSONArray("urls") ?: continue
-                            val subtitleUrl = urls.optString(0)
-                            if (subtitleUrl.isNotBlank()) {
-                                subtitleCallback(SubtitleFile(entry.optString("label").ifBlank { key }, subtitleUrl))
-                            }
-                        }
-                    }
-                    // Expand the signed Dailymotion master into server-specific
-                    // quality links as well as the adaptive Auto link. Auto is emitted
-                    // last and retains the master manifest's audio renditions.
-                    if (autoUrl.isNotBlank()) {
-                        emitPlaylist(autoUrl, serverName, streamHeaders["Referer"]!!, streamHeaders, dailymotionLinks)
+                    // Delegate Dailymotion to CloudStream's built-in extractor.
+                    // This matches the playback path used by working providers.
+                    val dailymotionUrl = "https://www.dailymotion.com/video/$videoId"
+                    if (loadExtractor(dailymotionUrl, referer = watchUrl, subtitleCallback, callback)) {
+                        apiLinksFound = true
                     }
                     continue
                 }
