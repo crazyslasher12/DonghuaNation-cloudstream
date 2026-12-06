@@ -17,7 +17,7 @@ Open **Settings → Extensions → Add Repository** and paste:
 - **Animenosub** — English-language anime provider.
 - **AnimePahe** — English-language anime provider.
 
-The three additional anime providers are existing CloudStream packages maintained upstream by Phisher98 and are indexed here without modifying their binaries.
+The five additional anime providers are existing CloudStream packages maintained upstream by Phisher98 and are indexed here without modifying their binaries.
 
 ## About the requested Anime Extension Source providers
 
