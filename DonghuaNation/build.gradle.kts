@@ -1,4 +1,4 @@
-version = 8
+version = 9
 
 cloudstream {
     description = "Browse DonghuaNation's Chinese animation catalog and episodes."
