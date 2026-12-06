@@ -363,7 +363,7 @@ class AnimeParadisePort : MainAPI() {
     private suspend fun searchList(query: String, page: Int): Pair<List<SearchResponse>, Boolean> {
         val params = buildString {
             append("sort=POPULARITY&page=$page&v=1")
-            if (query.isNotBlank()) append("&q=\${URLEncoder.encode(query, "UTF-8")}")
+            if (query.isNotBlank()) append("&q=${URLEncoder.encode(query, "UTF-8")}")
         }
         val body = getJson("$apiUrl/search?$params")
         val arr = body.optJSONArray("data") ?: JSONArray()
@@ -399,7 +399,7 @@ class AnimeParadisePort : MainAPI() {
         searchList(query.trim(), 1).first
 
     private suspend fun anime(slug: String) =
-        getJson("$apiUrl/anime/\${URLEncoder.encode(slug, "UTF-8")}").optJSONObject("data") ?: JSONObject()
+        getJson("$apiUrl/anime/${URLEncoder.encode(slug, "UTF-8")}").optJSONObject("data") ?: JSONObject()
 
     override suspend fun load(url: String): LoadResponse? {
         val details = anime(url)
@@ -407,7 +407,7 @@ class AnimeParadisePort : MainAPI() {
         if (title.isBlank()) return null
         val id = details.optString("_id")
         if (id.isBlank()) return null
-        val episodeBody = getJson("$apiUrl/anime/\${URLEncoder.encode(id, "UTF-8")}/episode")
+        val episodeBody = getJson("$apiUrl/anime/${URLEncoder.encode(id, "UTF-8")}/episode")
         val arr = episodeBody.optJSONArray("data") ?: JSONArray()
         val episodes = (0 until arr.length()).mapNotNull { i ->
             val ep = arr.optJSONObject(i) ?: return@mapNotNull null
@@ -416,7 +416,7 @@ class AnimeParadisePort : MainAPI() {
             if (uid.isBlank()) return@mapNotNull null
             val num = ep.optString("number").toDoubleOrNull()
             newEpisode("$uid/$origin") {
-                name = (num?.let { "Episode $it" } ?: "Episode \${i + 1}") +
+                name = (num?.let { "Episode $it" } ?: "Episode ${i + 1}") +
                     ep.optString("title").takeIf { it.isNotBlank() }?.let { " - $it" }.orEmpty()
                 episode = num?.toInt() ?: i + 1
                 season = 1
@@ -443,7 +443,7 @@ class AnimeParadisePort : MainAPI() {
         val uid = parts[0]
         val origin = parts[1]
         val answer = getJson(
-            "$apiUrl/ep/\${URLEncoder.encode(uid, "UTF-8")}?origin=\${URLEncoder.encode(origin, "UTF-8")}&v=1"
+            "$apiUrl/ep/${URLEncoder.encode(uid, "UTF-8")}?origin=${URLEncoder.encode(origin, "UTF-8")}&v=1"
         )
         val episode = answer.optJSONObject("data")?.optJSONObject("episode") ?: return false
         val stream = episode.optString("streamLink")
@@ -461,7 +461,7 @@ class AnimeParadisePort : MainAPI() {
             }
         }
 
-        val playlist = "$streamUrl/m3u8?url=\${URLEncoder.encode(stream, "UTF-8")}"
+        val playlist = "$streamUrl/m3u8?url=${URLEncoder.encode(stream, "UTF-8")}"
         callback(newExtractorLink(source = name, name = "AnimeParadise Auto", url = playlist, type = ExtractorLinkType.M3U8) {
             referer = "$mainUrl/"
             this.headers = streamHeaders
