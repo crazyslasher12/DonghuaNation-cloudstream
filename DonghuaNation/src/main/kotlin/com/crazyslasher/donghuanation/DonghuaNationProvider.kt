@@ -84,7 +84,7 @@ class DonghuaNationProvider : MainAPI() {
         // then use the nearest image-bearing ancestor as the card container.
         val doc = Jsoup.parse(html, pageUrl)
         val root = panel?.let { key ->
-            doc.selectFirst(".home-tab-panel[data-tab='$key'], [data-tab='$key']")
+            doc.selectFirst(".home-tab-panel[data-tab='$key']")
         } ?: doc
         val results = linkedMapOf<String, SearchResponse>()
         for (a in root.select("a[href*='/anime/'], a[href*='/watch/']")) {
