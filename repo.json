@@ -1,0 +1,8 @@
+{
+  "name": "DonghuaNation",
+  "description": "English-language CloudStream extensions for donghua and anime.",
+  "manifestVersion": 1,
+  "pluginLists": [
+    "https://raw.githubusercontent.com/crazyslasher12/DonghuaNation-cloudstream/builds/plugins.json"
+  ]
+}
